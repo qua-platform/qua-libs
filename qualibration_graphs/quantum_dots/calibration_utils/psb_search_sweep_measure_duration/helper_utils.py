@@ -77,7 +77,7 @@ def _validate_array_size(sweep_dict: Dict):
     if array_size > num_segments:
         raise ValueError(
             f"Sweep has {array_size} save points but pulse allows {num_segments} segments "
-            f"(pulse_length={sweep_dict["pulse_length"]})."
+            f"(pulse_length={sweep_dict['pulse_length']})."
         )
 
 

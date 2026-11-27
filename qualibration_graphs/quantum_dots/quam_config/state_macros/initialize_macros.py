@@ -1,4 +1,4 @@
-"""Example initialize macros for quantum-dot QUAM state preparation. 
+"""Example initialize macros for quantum-dot QUAM state preparation.
 
 Reference implementation details for the underlying macro infrastructure can
 be found in the
@@ -100,7 +100,11 @@ class BalancedRoundTripInitializeMacro(CustomMacro):
 
     @property
     def inferred_duration(self) -> float | None:
-        return (4 * self.ramp_duration + 2 * self.hold_duration + self.zero_duration) * 1e-9
+        return (
+            4 * self.initialize_macro_ramp_duration
+            + 2 * self.initialize_macro_hold_duration
+            + self.initialize_macro_zero_duration
+        ) * 1e-9
 
     def apply(
         self,
@@ -186,12 +190,12 @@ class HeraldedInitializeMacro(BalancedRoundTripInitializeMacro):
 
     @property
     def inferred_duration(self) -> float | None:
-        single_initialize_trip = (4 * self.ramp_duration + 2 * self.hold_duration + 16) * 1e-9
+        single_initialize_trip = super().inferred_duration
         measure_macro_duration = self.owner.macros["measure"].inferred_duration
         if measure_macro_duration is None:
             return None
 
-        max_loops = self.max_loops
+        max_loops = self.heralded_max_loops
 
         # Change this to match your qubit's drive length in seconds if you want a tighter bound.
         estimated_qubit_drive_duration = None
@@ -211,7 +215,7 @@ class HeraldedInitializeMacro(BalancedRoundTripInitializeMacro):
         return_n_loops = params["heralded_return_n_loops"]
         target_state = params["heralded_target_state"]
         qubit_role = params["heralded_qubit_role"]
-        operation = params["heralded_operation"]
+        operation = params["heralded_qubit_operation"]
         qubit_name = params["heralded_qubit_name_to_drive"]
         meas_ramp_duration = params["heralded_meas_ramp_duration"]
         meas_buffer_duration = params["heralded_meas_buffer_duration"]

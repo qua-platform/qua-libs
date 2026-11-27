@@ -277,7 +277,7 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                 continue
 
             fit_result = node.results["fit_results"][q.name]
-            q.T2echo = fit_result["T2_echo"]
+            q.T2echo = fit_result["T2_echo"] * 1e-9
 
 
 # %% {Save_results}
