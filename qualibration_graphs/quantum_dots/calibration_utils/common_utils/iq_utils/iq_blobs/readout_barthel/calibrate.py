@@ -14,7 +14,7 @@ The main interface is the `Barthel1DFromIQ` class, which provides a high-level `
 method that returns posterior samples for downstream analysis (fidelity, visibility, etc.).
 
 Typical usage:
-    >>> from readout_barthel.calibrate import Barthel1DFromIQ
+    >>> from calibration_utils.common_utils.iq_utils.iq_blobs.readout_barthel.calibrate import Barthel1DFromIQ
     >>> # X: IQ data (N, 2), X_calib: pure singlet shots for calibration
     >>> y, proj, normalizer, mcmc, samples, _, calib = Barthel1DFromIQ.fit(
     ...     X, calib=(X_calib, "S"), fix_tau_M=1.0
@@ -188,7 +188,8 @@ def _calibrate_from_single_state(
         which: Which state is calibrated: 'S' (singlet) or 'T' (triplet)
         prior_strength: Tightness of priors relative to empirical spread.
                        0.3 = priors centered at empirical values with 30% of empirical width
-        sigma_scale_default: Prior width for readout noise σ
+        sigma_scale_default: Unused here (kept for API compatibility); the calibrated
+                       noise prior scale is derived from the empirical per-state spread.
 
     Returns:
         Tuple of (CalibrationResult, PCAProjection, y_mixed) where:
@@ -222,6 +223,10 @@ def _calibrate_from_single_state(
     mu_S_scale = max(prior_strength * (sd_known if which == "S" else sd_other), 1e-3)
     mu_T_scale = max(prior_strength * (sd_other if which == "S" else sd_known), 1e-3)
     delta_scale = max(prior_strength * abs(mu_T_loc - mu_S_loc), 1e-3)
+    # Noise prior scale from the empirical per-state spread, in physical units
+    # (converted to normalized units by _apply_normalizer_to_priors). Not shrunk by
+    # prior_strength: this is a HalfNormal scale, so it must cover the observed spread.
+    sigma_scale = max(sd_known, sd_other, 1e-12)
 
     priors = {
         "mu_S_loc": mu_S_loc,
@@ -229,7 +234,7 @@ def _calibrate_from_single_state(
         "mu_T_loc": mu_T_loc,  # kept for completeness (unused if enforce_order=True)
         "mu_T_scale": mu_T_scale,  # kept for completeness
         "delta_scale": delta_scale,
-        "sigma_scale": sigma_scale_default,
+        "sigma_scale": sigma_scale,
     }
 
     return (

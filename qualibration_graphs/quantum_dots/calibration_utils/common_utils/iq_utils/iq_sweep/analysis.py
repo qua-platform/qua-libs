@@ -73,6 +73,7 @@ def _fit_single_slice(
     Qg: np.ndarray = None,
     Ie: np.ndarray = None,
     Qe: np.ndarray = None,
+    context: str = "",
 ) -> Dict:
     """Fit the Barthel model on a single (qubit, sweep_value) slice of IQ data.
 
@@ -83,7 +84,9 @@ def _fit_single_slice(
         recovers mu_S, mu_T, sigma, pT, T1 and the fidelity/visibility curves,
         but the confusion matrix is NaN.
 
-    On failure returns NaNs with success=0 so the sweep loop can continue.
+    On failure returns NaNs with success=0 so the sweep loop can continue; the
+    failure is logged with ``context``. Programming errors (TypeError, NameError,
+    AttributeError) are re-raised.
     """
     try:
         labeled = Ig is not None
@@ -175,7 +178,10 @@ def _fit_single_slice(
             "ee": ee,
             "success": 1.0,
         }
+    except (TypeError, NameError, AttributeError):
+        raise
     except Exception:
+        logging.getLogger(__name__).warning("Barthel fit failed (%s)", context, exc_info=True)
         return {
             "iw_angle": np.nan,
             "ge_threshold": np.nan,
@@ -241,11 +247,13 @@ def fit_raw_data(ds: xr.Dataset, node: QualibrationNode) -> Tuple[xr.Dataset, Di
                     Qg=np.asarray(ds.Qg.sel(**sel).values),
                     Ie=np.asarray(ds.Ie.sel(**sel).values),
                     Qe=np.asarray(ds.Qe.sel(**sel).values),
+                    context=f"{qp.name}, {sweep_name}={sweep_values[si]}",
                 )
             else:
                 res = _fit_single_slice(
                     I=np.asarray(ds.I.sel(**sel).values),
                     Q=np.asarray(ds.Q.sel(**sel).values),
+                    context=f"{qp.name}, {sweep_name}={sweep_values[si]}",
                 )
             for k in _METRIC_KEYS:
                 arrays[k][qi, si] = float(res[k])

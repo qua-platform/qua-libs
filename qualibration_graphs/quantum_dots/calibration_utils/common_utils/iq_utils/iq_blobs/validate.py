@@ -17,7 +17,8 @@ from .readout_barthel.simulate import SimulationParamsIQ, simulate_readout_iq
 def simulate_quantum_dot_readout_data(
     qubits: List,
     n_runs: int,
-    p_triplet: float = 0.5,
+    p_triplet_ground: float = 0.05,
+    p_triplet_excited: float = 0.95,
     mu_S: tuple = (0.0, 0.0),
     mu_T: tuple = (1.0e-2, 0.25e-2),
     sigma_I: float = 0.12e-2,
@@ -41,8 +42,12 @@ def simulate_quantum_dot_readout_data(
         List of quantum dot pair objects to simulate data for.
     n_runs : int
         Number of measurement repetitions (shots) to simulate.
-    p_triplet : float, optional
-        Probability of triplet state in mixed ensemble, by default 0.5.
+    p_triplet_ground : float, optional
+        Triplet preparation probability for the ground (singlet) preparation,
+        i.e. triplet contamination, by default 0.05.
+    p_triplet_excited : float, optional
+        Triplet preparation probability for the excited (x180) preparation,
+        by default 0.95.
     mu_S : tuple, optional
         Mean (I, Q) position of singlet state, by default (0.0, 0.0).
     mu_T : tuple, optional
@@ -56,20 +61,20 @@ def simulate_quantum_dot_readout_data(
     tau_M : float, optional
         Measurement time, by default 1.0.
     T1 : float, optional
-        T1 relaxation time, by default 2.0.
+        T1 relaxation time, by default 20.0.
     add_noise_variation : bool, optional
         If True, adds slight variations in noise parameters across quantum dot pairs
         to make the simulation more realistic, by default True.
     seed : int, optional
-        Random seed for reproducibility, by default None.
+        Random seed for reproducibility (seeds both the per-pair parameter
+        jitter and the simulated shots), by default None.
 
     Returns
     -------
     xr.Dataset
         Dataset containing simulated IQ data with variables:
-        - Ig1, Qg1, Ie1, Qe1: Ground and excited state IQ data for qubit 1
-        - Ig2, Qg2, Ie2, Qe2: Ground and excited state IQ data for qubit 2
-        - etc.
+        - Ig, Qg: Ground (singlet) preparation IQ data
+        - Ie, Qe: Excited (triplet) preparation IQ data
         Dimensions: (qubit, n_runs)
 
     Examples
@@ -78,15 +83,14 @@ def simulate_quantum_dot_readout_data(
     >>> ds = simulate_quantum_dot_readout_data(
     ...     qubits=qubits,
     ...     n_runs=1000,
-    ...     p_triplet=0.5
+    ...     seed=0,
     ... )
     >>> # Now you can use this dataset for analysis
-    >>> from .analysis import fit_raw_data, process_raw_dataset
+    >>> from calibration_utils.common_utils.iq_utils.iq_blobs.analysis import fit_raw_data, process_raw_dataset
     >>> ds_processed = process_raw_dataset(ds, node)
     >>> ds_fit, fit_results = fit_raw_data(ds_processed, node)
     """
-    if seed is not None:
-        np.random.seed(seed)
+    rng = np.random.default_rng(seed)
 
     num_qubits = len(qubits)
     qubit_names = [q.name for q in qubits]
@@ -101,17 +105,17 @@ def simulate_quantum_dot_readout_data(
         # Add realistic variations across quantum dot pairs if requested
         if add_noise_variation:
             # Add small random variations to noise parameters (20%)
-            sigma_I_var = sigma_I * (1 + 0.2 * (np.random.rand() - 0.5))
-            sigma_Q_var = sigma_Q * (1 + 0.2 * (np.random.rand() - 0.5))
+            sigma_I_var = sigma_I * (1 + 0.2 * (rng.random() - 0.5))
+            sigma_Q_var = sigma_Q * (1 + 0.2 * (rng.random() - 0.5))
 
             # Add small variations to blob positions (10%)
             mu_S_var = (
-                (mu_S[0] + 0.1 * mu_S[0] * (np.random.rand() - 0.5) if mu_S[0] != 0 else 0.0),
-                (mu_S[1] + 0.1 * mu_S[1] * (np.random.rand() - 0.5) if mu_S[1] != 0 else 0.0),
+                (mu_S[0] + 0.1 * mu_S[0] * (rng.random() - 0.5) if mu_S[0] != 0 else 0.0),
+                (mu_S[1] + 0.1 * mu_S[1] * (rng.random() - 0.5) if mu_S[1] != 0 else 0.0),
             )
             mu_T_var = (
-                mu_T[0] + 0.1 * mu_T[0] * (np.random.rand() - 0.5),
-                mu_T[1] + 0.1 * mu_T[1] * (np.random.rand() - 0.5),
+                mu_T[0] + 0.1 * mu_T[0] * (rng.random() - 0.5),
+                mu_T[1] + 0.1 * mu_T[1] * (rng.random() - 0.5),
             )
         else:
             sigma_I_var = sigma_I
@@ -123,7 +127,7 @@ def simulate_quantum_dot_readout_data(
         # For ground state preparation, we expect mostly singlet with small triplet contamination
         params_ground = SimulationParamsIQ(
             n_samples=n_runs,
-            p_triplet=0.05,  # Small triplet contamination in ground state
+            p_triplet=p_triplet_ground,  # Small triplet contamination in ground state
             mu_S=mu_S_var,
             mu_T=mu_T_var,
             sigma_I=sigma_I_var,
@@ -132,7 +136,7 @@ def simulate_quantum_dot_readout_data(
             tau_M=tau_M,
             T1=T1,
         )
-        X_ground, _ = simulate_readout_iq(params_ground, return_labels=True)
+        X_ground, _ = simulate_readout_iq(params_ground, rng=rng, return_labels=True)
         X_ground = np.array(X_ground)
 
         Ig_data.append(X_ground[:, 0])
@@ -142,7 +146,7 @@ def simulate_quantum_dot_readout_data(
         # For excited state, we expect mostly triplet after the x180 pulse
         params_excited = SimulationParamsIQ(
             n_samples=n_runs,
-            p_triplet=0.95,  # High triplet probability after x180 pulse
+            p_triplet=p_triplet_excited,  # High triplet probability after x180 pulse
             mu_S=mu_S_var,
             mu_T=mu_T_var,
             sigma_I=sigma_I_var,
@@ -151,7 +155,7 @@ def simulate_quantum_dot_readout_data(
             tau_M=tau_M,
             T1=T1,
         )
-        X_excited, _ = simulate_readout_iq(params_excited, return_labels=True)
+        X_excited, _ = simulate_readout_iq(params_excited, rng=rng, return_labels=True)
         X_excited = np.array(X_excited)
 
         Ie_data.append(X_excited[:, 0])
@@ -209,7 +213,7 @@ def simulate_quantum_dot_readout_from_node(
     Examples
     --------
     >>> # In your simulate_qua_program function:
-    >>> from calibration_utils.iq_blobs.validate import simulate_quantum_dot_readout_from_node
+    >>> from calibration_utils.common_utils.iq_utils.iq_blobs.validate import simulate_quantum_dot_readout_from_node
     >>> ds_simulated = simulate_quantum_dot_readout_from_node(node)
     >>> node.results["ds_raw"] = ds_simulated
     """
@@ -221,7 +225,6 @@ def simulate_quantum_dot_readout_from_node(
     ds = simulate_quantum_dot_readout_data(
         qubits=qubits,
         n_runs=n_runs,
-        p_triplet=0.5,  # Mixed ensemble for calibration data
         mu_S=(0.0, 0.0),  # Singlet at origin
         mu_T=(1.0e-2, 0.25e-2),  # Triplet offset in IQ plane
         sigma_I=0.12e-2,

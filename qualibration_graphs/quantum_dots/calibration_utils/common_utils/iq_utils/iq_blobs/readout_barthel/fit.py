@@ -84,7 +84,7 @@ def fit_model(
             summary: Same as mcmc object (for backward compatibility)
 
     Example:
-        >>> from readout_barthel.models.barthel_model import build_barthel_model_1d_analytic
+        >>> from calibration_utils.common_utils.iq_utils.iq_blobs.readout_barthel.models.barthel_model import build_barthel_model_1d_analytic
         >>> # Define model factory
         >>> model_fn = lambda p: build_barthel_model_1d_analytic(p, fix_tau_M=1.0)
         >>> # Run MCMC
