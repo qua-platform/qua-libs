@@ -59,7 +59,7 @@ def fit_raw_data(ds: xr.Dataset, node: QualibrationNode) -> Tuple[xr.Dataset, di
     ds : xr.Dataset
         Processed dataset (volts) containing ``adcI`` / ``adcQ`` / ``IQ_abs``.
     node : QualibrationNode
-        Calibration node (provides ``machine`` and ``sensors`` for controller mapping).
+        Calibration node (unused; kept for a uniform analysis signature).
 
     Returns:
     --------
@@ -73,22 +73,14 @@ def fit_raw_data(ds: xr.Dataset, node: QualibrationNode) -> Tuple[xr.Dataset, di
     ds_fit["filtered_adc"] = xr.apply_ufunc(_filter_adc_signal, ds_fit.IQ_abs)
     # Detect the pulse arrival times
     ds_fit["threshold"] = (
-        ds_fit["filtered_adc"][:, 100:].mean("readout_time") + ds_fit["filtered_adc"][:, :-100].mean("readout_time")
+        ds_fit["filtered_adc"].isel(readout_time=slice(100, None)).mean("readout_time")
+        + ds_fit["filtered_adc"].isel(readout_time=slice(None, -100)).mean("readout_time")
     ) / 2
-    ds_fit["delay"] = (ds_fit["filtered_adc"] > ds_fit["threshold"]).where(True).idxmax("readout_time")
+    # First threshold crossing; NaN when the trace never crosses or is already above at t=0
+    above = ds_fit["filtered_adc"] > ds_fit["threshold"]
+    ds_fit["delay"] = above.idxmax("readout_time").where(above.any("readout_time") & ~above.isel(readout_time=0))
     ds_fit["delay"] = np.round(ds_fit["delay"] / 4) * 4
     ds_fit.delay.attrs = {"long_name": "TOF to add", "units": "ns"}
-    ds_fit = ds_fit.assign_coords(
-        {
-            "con": (
-                ["sensor"],
-                [
-                    node.machine.sensor_dots[q.name].readout_resonator.opx_input.controller_id
-                    for q in node.namespace["sensors"]
-                ],
-            )
-        }
-    )
 
     # Assess whether the fit was successful or not
     nan_success = np.isnan(ds_fit.delay.data)
@@ -97,7 +89,8 @@ def fit_raw_data(ds: xr.Dataset, node: QualibrationNode) -> Tuple[xr.Dataset, di
     # Populate the FitParameters class with fitted values
     fit_results = {
         q: FitParameters(
-            tof_to_add=int(ds_fit.sel(sensor=q).delay),
+            # NaN delay -> 0 (success is False then, so update_state skips this sensor)
+            tof_to_add=int(np.nan_to_num(float(ds_fit.sel(sensor=q).delay), nan=0.0)),
             success=bool(ds_fit.sel(sensor=q).success.values),
         )
         for q in ds_fit.sensor.values

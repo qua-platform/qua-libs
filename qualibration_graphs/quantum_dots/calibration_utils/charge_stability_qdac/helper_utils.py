@@ -91,12 +91,6 @@ def build_sweep_axes(
     if scan_mode is None:
         scan_mode = node.namespace["scan_mode"]
 
-    ordered_axes = {
-        "x_volts": _voltage_data_array(scan_mode.get_x_axis_order(x_volts)),
-        "y_volts": _voltage_data_array(scan_mode.get_y_axis_order(y_volts)),
-    }
-
-    axis_order = ["y_volts", "x_volts"]
     x_axis_name = node.namespace["axes_names"]["x_axis"]
     y_axis_name = node.namespace["axes_names"]["y_axis"]
     if (slow_axis_name, fast_axis_name) == (x_axis_name, y_axis_name):
@@ -106,10 +100,28 @@ def build_sweep_axes(
     else:
         raise ValueError("Slow/fast axis names must match the node x/y axes when building sweep axes.")
 
-    sweep_axes = {"sensor": xr.DataArray(node.namespace["sensors"].get_names())}
-    for axis_key in axis_order:
-        sweep_axes[axis_key] = ordered_axes[axis_key]
-    node.namespace["sweep_axes"] = sweep_axes
+    node.namespace["sweep_axes"] = _ordered_sweep_axes(
+        xr.DataArray(node.namespace["sensors"].get_names()),
+        {"x_volts": x_volts, "y_volts": y_volts},
+        axis_order,
+        scan_mode,
+    )
+
+
+def _ordered_sweep_axes(sensor_axis, axis_values: Dict, axis_order, scan_mode) -> Dict[str, xr.DataArray]:
+    """
+    Order each axis's coordinates by its ROLE in the scan, not by its x/y name.
+
+    ``axis_order`` is ``[slow, fast]``: the slow (outer) axis is stepped in the scan
+    mode's row order (``get_y_axis_order``, e.g. interleaved for ``switch_raster``),
+    and the fast (inner) axis in its column order (``get_x_axis_order``).
+    """
+    slow_key, fast_key = axis_order
+    return {
+        "sensor": sensor_axis,
+        slow_key: _voltage_data_array(scan_mode.get_y_axis_order(axis_values[slow_key])),
+        fast_key: _voltage_data_array(scan_mode.get_x_axis_order(axis_values[fast_key])),
+    }
 
 
 def refresh_sweep_axes(node: QualibrationNode) -> None:
@@ -133,12 +145,11 @@ def refresh_sweep_axes(node: QualibrationNode) -> None:
     if node.parameters.y_from_qdac:
         y_volts = y_volts + resolved_offsets.get(y_axis_name, 0.0)
 
+    # build_sweep_axes registered the keys as [sensor, slow, fast]
     axis_order = [key for key in node.namespace["sweep_axes"] if key != "sensor"]
-    updated_axes = {
-        "x_volts": _voltage_data_array(node.namespace["scan_mode"].get_x_axis_order(x_volts)),
-        "y_volts": _voltage_data_array(node.namespace["scan_mode"].get_y_axis_order(y_volts)),
-    }
-    sweep_axes = {"sensor": node.namespace["sweep_axes"]["sensor"]}
-    for axis_key in axis_order:
-        sweep_axes[axis_key] = updated_axes[axis_key]
-    node.namespace["sweep_axes"] = sweep_axes
+    node.namespace["sweep_axes"] = _ordered_sweep_axes(
+        node.namespace["sweep_axes"]["sensor"],
+        {"x_volts": x_volts, "y_volts": y_volts},
+        axis_order,
+        node.namespace["scan_mode"],
+    )

@@ -182,7 +182,8 @@ def prepare_dc_lists(
         node.namespace["resolved_offsets"][x_axis_name] = resolved_x_offset
         # x_array = x_volts_no_offset + resolved_x_offset
 
-        # Find the right x_array based on the scan mode (Raster vs SwitchRaster)
+        # Find the right x_array based on the scan mode (Raster vs SwitchRaster).
+        # X is the slow (QDAC) axis here, so it takes the scan mode's slow-axis (row) order.
         scan_mode = node.namespace["scan_mode"]
         if scan_mode.name == "spiral":
             raise ValueError("Spiral scan pattern does not work with mixed axes. Please choose another.")
@@ -200,7 +201,8 @@ def prepare_dc_lists(
         node.namespace["resolved_offsets"][y_axis_name] = resolved_y_offset
         # y_array = y_volts_no_offset + resolved_y_offset
 
-        # Find the right x_array based on the scan mode (Raster vs SwitchRaster)
+        # Find the right y_array based on the scan mode (Raster vs SwitchRaster).
+        # Y is the slow (QDAC) axis here, so it takes the scan mode's slow-axis (row) order.
         scan_mode = node.namespace["scan_mode"]
         if scan_mode.name == "spiral":
             raise ValueError("Spiral scan pattern does not work with mixed axes. Please choose another.")
