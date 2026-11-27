@@ -32,6 +32,11 @@ from qualibrate.core import QualibrationNode
 
 logger = logging.getLogger(__name__)
 
+# Fit-quality gates
+_MIN_R_SQUARED = 0.5
+_BOUND_TOL = 0.01  # relative distance from a fit bound treated as "pinned"
+IDLE_FACTOR = 2.0  # total free evolution = 2τ
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Fit result container
@@ -132,14 +137,35 @@ def _fit_single_qubit(
         result["amplitude"] = amp_best
         result["offset"] = offset_best
         result["decay_rate"] = 2.0 / t2_best if t2_best > 0 else 0.0
-        result["fitted_curve"] = basis @ coeffs
+        y_fit = basis @ coeffs
+        result["fitted_curve"] = y_fit
+
+        # Quality gates: R², T2 off the DE bounds, T2 within the swept total-idle range
+        ss_tot = float(np.sum((y - np.mean(y)) ** 2))
+        r2 = 1.0 - float(np.sum((y - y_fit) ** 2)) / ss_tot if ss_tot > 0 else np.nan
+        result["r_squared"] = r2
+        t_step = float(np.min(np.diff(np.sort(tau))))
+        t2_pinned = t2_best <= t2_lo * (1 + _BOUND_TOL) or t2_best >= t2_hi * (1 - _BOUND_TOL)
+        t2_in_range = IDLE_FACTOR * t_step <= t2_best <= 5.0 * IDLE_FACTOR * t_span
         result["success"] = bool(
             de_result.success
             and np.isfinite(t2_best)
-            and t2_best > 0
             and np.isfinite(amp_best)
             and abs(amp_best) > 1e-6
+            and np.isfinite(r2)
+            and r2 > _MIN_R_SQUARED
+            and not t2_pinned
+            and t2_in_range
         )
+        if not result["success"]:
+            logger.warning(
+                "Hahn echo fit rejected: T2_echo=%.1f ns (DE bounds %.1f–%.1f ns), A=%.4f, R²=%.3f",
+                t2_best,
+                t2_lo,
+                t2_hi,
+                amp_best,
+                r2,
+            )
     except Exception:
         logger.warning("Hahn echo T2 fit failed", exc_info=True)
 

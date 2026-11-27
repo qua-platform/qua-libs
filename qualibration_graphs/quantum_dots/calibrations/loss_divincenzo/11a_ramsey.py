@@ -88,6 +88,13 @@ node.machine = Quam.load()
 def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     """Build the 2D detuning × idle-time Ramsey sweep and the QUA pulse sequence."""
 
+    # ±δ triangulation needs a strictly positive detuning δ
+    if node.parameters.frequency_detuning_in_mhz <= 0:
+        raise ValueError(
+            f"frequency_detuning_in_mhz must be > 0 for ±δ Ramsey triangulation, "
+            f"got {node.parameters.frequency_detuning_in_mhz}."
+        )
+
     # ── Experiment parameters (Python side) ──────────────────────────────
 
     u = unit(coerce_to_integer=True)

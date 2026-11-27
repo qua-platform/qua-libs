@@ -114,7 +114,8 @@ def _fit_damped_sinusoid(
     fft_complex = np.fft.rfft(y - offset0)
     fft_freqs = np.fft.rfftfreq(n, dt)
     peak_idx = int(np.argmin(np.abs(fft_freqs - freq0)))
-    phi0 = float(-np.angle(fft_complex[peak_idx]))
+    # rfft of A·cos(2πf·t + φ) peaks with angle +φ (numpy uses exp(−i·2πkn/N))
+    phi0 = float(np.angle(fft_complex[peak_idx]))
 
     t_span = float(t[-1] - t[0]) if len(t) > 1 else 1.0
     try:

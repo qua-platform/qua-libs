@@ -41,6 +41,10 @@ from qualibrate.core import QualibrationNode
 
 _logger = logging.getLogger(__name__)
 
+# Fit-quality gates
+_MIN_R_SQUARED = 0.5
+_BOUND_TOL = 0.01  # relative distance from a fit bound treated as "pinned"
+
 
 # ── Fit result dataclass ─────────────────────────────────────────────────────
 
@@ -60,7 +64,8 @@ class FitParameters:
     decay_rate : float
         Decay rate 1/T₁ (1/ns).
     success : bool
-        ``True`` if the fit converged and T₁ is physical.
+        ``True`` if the fit converged, R² exceeds the quality threshold, and
+        T₁ is off the search bounds and within [τ_step, 5·τ_span].
     """
 
     T1: float
@@ -147,7 +152,31 @@ def _fit_single_qubit(
         result["offset"] = offset
         result["decay_rate"] = decay_rate
         result["fitted_curve"] = fitted_curve
-        result["success"] = bool(np.isfinite(t1_best) and t1_best > 0 and abs(amplitude) > 1e-6)
+
+        ss_tot = float(np.sum((y - np.mean(y)) ** 2))
+        r2 = 1.0 - float(np.sum((y - fitted_curve) ** 2)) / ss_tot if ss_tot > 0 else np.nan
+        result["r_squared"] = r2
+        t1_pinned = t1_best <= t1_lo * (1 + _BOUND_TOL) or t1_best >= t1_hi * (1 - _BOUND_TOL)
+        t1_in_range = t_step <= t1_best <= 5.0 * t_span
+        result["success"] = bool(
+            np.isfinite(t1_best)
+            and abs(amplitude) > 1e-6
+            and np.isfinite(r2)
+            and r2 > _MIN_R_SQUARED
+            and not t1_pinned
+            and t1_in_range
+        )
+        if not result["success"]:
+            _logger.warning(
+                "T1 fit rejected: T1=%.1f ns (allowed %.1f–%.1f ns, DE bounds %.1f–%.1f ns), A=%.4f, R²=%.3f",
+                t1_best,
+                t_step,
+                5.0 * t_span,
+                t1_lo,
+                t1_hi,
+                amplitude,
+                r2,
+            )
 
         _logger.debug(
             "T1 fit: T1=%.1f ns, A=%.4f, offset=%.4f, γ=%.6f 1/ns",
@@ -157,7 +186,7 @@ def _fit_single_qubit(
             decay_rate,
         )
     except Exception:
-        _logger.debug("T1 profiled DE fit failed", exc_info=True)
+        _logger.warning("T1 profiled DE fit failed", exc_info=True)
 
     return result
 

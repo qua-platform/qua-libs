@@ -19,7 +19,11 @@ resonance.  By fitting both traces independently:
 
 where Δ is the (signed) residual detuning of the qubit from the IF.
 For |Δ| < δ this gives **Δ = (f₋ − f₊) / 2**, resolving the sign
-ambiguity inherent in a single-detuning measurement.
+ambiguity inherent in a single-detuning measurement.  The fit
+frequency is bounded to [1/(2·T_span), 2δ] (T_span = idle-time span),
+so the supported range is |Δ| < δ − 1/(2·T_span): the +δ trace must
+complete at least half an oscillation over the sweep.  A fit pinned
+at either frequency bound is reported as failed.
 
 The fit uses :func:`scipy.optimize.differential_evolution` as a global
 optimiser to avoid local minima in the oscillatory landscape.
@@ -45,6 +49,10 @@ from scipy.optimize import differential_evolution
 from qualibrate.core import QualibrationNode
 
 _logger = logging.getLogger(__name__)
+
+# Fit-quality gates
+_MIN_R_SQUARED = 0.5
+_BOUND_TOL = 0.01  # relative distance from a fit bound treated as "pinned"
 
 
 # ── Damped-cosine model ──────────────────────────────────────────────────────
@@ -76,6 +84,14 @@ def _damped_cosine(
         Phase offset in radians.
     """
     return offset + amp * np.exp(-gamma * t) * np.cos(2.0 * np.pi * freq * t + phi)
+
+
+def _r_squared(y: np.ndarray, y_fit: np.ndarray) -> float:
+    """Coefficient of determination R² = 1 − SS_res / SS_tot."""
+    ss_tot = float(np.sum((y - np.mean(y)) ** 2))
+    if ss_tot <= 0:
+        return np.nan
+    return 1.0 - float(np.sum((y - y_fit) ** 2)) / ss_tot
 
 
 # ── Single-trace fit ─────────────────────────────────────────────────────────
@@ -111,6 +127,7 @@ def _fit_single_trace(
     y = np.asarray(signal, dtype=float)
     t = np.asarray(tau_ns, dtype=float) - tau_ns[0]
     t_span = float(t[-1]) if len(t) > 1 else 1.0
+    t_step = float(np.min(np.diff(t))) if len(t) > 1 else 1.0
 
     offset0 = float(np.mean(y))
     amp0 = float(np.ptp(y)) / 2.0
@@ -118,8 +135,23 @@ def _fit_single_trace(
     # Frequency estimate from nominal detuning (Hz → cycles/ns)
     freq_est = abs(detuning_hz) * 1e-9
 
-    freq_lo = freq_est * 0.5
+    result: Dict[str, Any] = {
+        "ramsey_freq": np.nan,
+        "decay_rate": np.nan,
+        "t2_star": np.nan,
+        "r_squared": np.nan,
+        "success": False,
+        "fitted_curve": None,
+        "tau_shifted": t,
+        "signal": y,
+    }
+    if not freq_est > 0:
+        _logger.warning("Ramsey fit skipped: detuning must be non-zero (got %.3f MHz)", detuning_hz * 1e-6)
+        return result
+
+    # f₊ = |Δ − δ| can be anywhere in (0, 2δ); floor at half a cycle over the span
     freq_hi = freq_est * 2.0
+    freq_lo = min(0.5 / t_span, 0.5 * freq_hi)
 
     de_bounds = [
         (float(np.min(y)) - amp0, float(np.max(y)) + amp0),
@@ -128,16 +160,6 @@ def _fit_single_trace(
         (0.0, 10.0 / t_span),
         (-np.pi, np.pi),
     ]
-
-    result: Dict[str, Any] = {
-        "ramsey_freq": abs(detuning_hz),
-        "decay_rate": np.nan,
-        "t2_star": np.nan,
-        "success": False,
-        "fitted_curve": None,
-        "tau_shifted": t,
-        "signal": y,
-    }
 
     try:
 
@@ -158,13 +180,38 @@ def _fit_single_trace(
         gamma_fit = float(popt[3])
         t2 = 1.0 / gamma_fit if gamma_fit > 1e-12 else np.nan
 
+        fitted_curve = _damped_cosine(t, *popt)
+        r2 = _r_squared(y, fitted_curve)
+
+        freq_fit = float(popt[2])
+        freq_pinned = freq_fit <= freq_lo * (1 + _BOUND_TOL) or freq_fit >= freq_hi * (1 - _BOUND_TOL)
+        gamma_hi = de_bounds[3][1]
+        gamma_pinned = gamma_fit <= gamma_hi * _BOUND_TOL or gamma_fit >= gamma_hi * (1 - _BOUND_TOL)
+        t2_in_range = bool(np.isfinite(t2) and t_step <= t2 <= 5.0 * t_span)
+
         result["ramsey_freq"] = freq_fit_hz
         result["decay_rate"] = gamma_fit
         result["t2_star"] = t2
-        result["fitted_curve"] = _damped_cosine(t, *popt)
-        result["success"] = bool(np.isfinite(t2) and t2 > 0)
+        result["r_squared"] = r2
+        result["fitted_curve"] = fitted_curve
+        result["success"] = bool(
+            np.isfinite(r2) and r2 > _MIN_R_SQUARED and not freq_pinned and not gamma_pinned and t2_in_range
+        )
+        if not result["success"]:
+            _logger.warning(
+                "Ramsey fit rejected for detuning %.3f MHz: f=%.3f MHz (bounds %.3f–%.3f MHz), "
+                "T2*=%.1f ns (allowed %.1f–%.1f ns), R²=%.3f",
+                detuning_hz * 1e-6,
+                freq_fit_hz * 1e-6,
+                freq_lo * 1e3,
+                freq_hi * 1e3,
+                t2,
+                t_step,
+                5.0 * t_span,
+                r2,
+            )
     except Exception:
-        _logger.debug("Single-trace fit failed for detuning %.3f MHz", detuning_hz * 1e-6)
+        _logger.warning("Single-trace fit failed for detuning %.3f MHz", detuning_hz * 1e-6, exc_info=True)
 
     return result
 
@@ -190,7 +237,9 @@ class FitParameters:
     freq_minus : float
         Ramsey oscillation frequency from the −δ trace (Hz).
     success : bool
-        ``True`` if both fits converged.
+        ``True`` if both fits pass the quality gates (R², frequency not
+        pinned at a bound, T₂* within the sweep range).  When ``False``,
+        ``freq_offset``, ``freq_plus`` and ``freq_minus`` are NaN.
     """
 
     freq_offset: float
@@ -253,6 +302,9 @@ def _analyse_single_qubit(
     decay_rate = float(np.mean(gammas)) if gammas else np.nan
     t2_star = float(np.mean(t2s)) if t2s else np.nan
     success = fit_plus["success"] and fit_minus["success"]
+    if not success:
+        # Never hand back a frequency correction derived from a rejected fit
+        freq_offset = f_plus = f_minus = np.nan
 
     _logger.debug(
         "Ramsey ±δ triangulation: f₊=%.3f MHz, f₋=%.3f MHz, " "Δ=%.3f MHz, T2*=%.1f ns",
@@ -321,7 +373,7 @@ def fit_raw_data(
             raise KeyError(f"Qubit {qname!r} present in dataset but missing from node.namespace['qubits'].")
         if "state" not in ds.data_vars:
             fp = FitParameters(
-                freq_offset=0.0,
+                freq_offset=np.nan,
                 t2_star=np.nan,
                 decay_rate=np.nan,
                 freq_plus=np.nan,
