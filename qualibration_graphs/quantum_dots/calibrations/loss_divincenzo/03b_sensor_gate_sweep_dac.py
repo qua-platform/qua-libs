@@ -158,7 +158,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                 # During the pause, Python applies the next DAC bias value.
                 pause()
 
-                wait(node.parameters.duration_after_step)
+                wait(max(4, node.parameters.duration_after_step // 4))
 
                 align()
 

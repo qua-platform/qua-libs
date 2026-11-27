@@ -117,15 +117,23 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     # least as long as the maximum integration time. Reverted in update_state.
     node.namespace["tracked_resonators"] = []
     unique_sensors = {s.name: s for pair in quantum_dot_pairs for s in pair.sensor_dots}
+    # Validate all pair-specific readout operations exist before modifying any state.
+    for pair in quantum_dot_pairs:
+        op_name = f"readout_{pair.name}"
+        for s in pair.sensor_dots:
+            if op_name not in s.readout_resonator.operations:
+                raise ValueError(
+                    f"Sensor '{s.name}' readout resonator has no operation '{op_name}' "
+                    f"required for dot pair '{pair.name}'."
+                )
     for s in unique_sensors.values():
         for pair in quantum_dot_pairs:
             if s.name not in [sd.name for sd in pair.sensor_dots]:  # compare by name, not identity
                 continue
             op_name = f"readout_{pair.name}"
-            resolved_op_name = op_name if op_name in s.readout_resonator.operations else "readout"
 
             with tracked_updates(s.readout_resonator, auto_revert=False, dont_assign_to_none=True) as resonator:
-                resonator.operations[resolved_op_name].length = node.parameters.integration_time_stop
+                resonator.operations[op_name].length = node.parameters.integration_time_stop
                 node.namespace["tracked_resonators"].append(resonator)
 
     # Register the sweep axes to be added to the dataset when fetching data.
@@ -348,11 +356,7 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                     continue
                 optimal_time = int(fit_result["optimal_integration_time"])
 
-                op_name = "readout" + f"_{dp.name}"
-                operation = sensor.readout_resonator.operations.get(op_name, None)
-                if operation is None:
-                    operation = sensor.readout_resonator.operations["readout"]
-
+                operation = sensor.readout_resonator.operations[f"readout_{dp.name}"]
                 operation.length = optimal_time
                 operation.integration_weights_angle -= float(fit_result["iw_angle"])
                 pair_ids = {
