@@ -50,14 +50,41 @@ def process_raw_dataset(ds: xr.Dataset, node: QualibrationNode) -> xr.Dataset:
     return ds
 
 
+_MIN_THRESHOLD_RUN_POINTS = 3
+
+
+def _contiguous_run_at_peak(signal: np.ndarray, threshold: float) -> Optional[slice]:
+    """Return the contiguous above-threshold run containing the signal maximum.
+
+    Returns ``None`` if the signal has no finite values, the maximum is below
+    ``threshold``, or the run has fewer than ``_MIN_THRESHOLD_RUN_POINTS`` points.
+    """
+    if not np.any(np.isfinite(signal)):
+        return None
+    peak = int(np.nanargmax(signal))
+    above = signal >= threshold
+    if not above[peak]:
+        return None
+    start = peak
+    while start > 0 and above[start - 1]:
+        start -= 1
+    stop = peak + 1
+    while stop < len(signal) and above[stop]:
+        stop += 1
+    if stop - start < _MIN_THRESHOLD_RUN_POINTS:
+        return None
+    return slice(start, stop)
+
+
 def find_frequency_by_threshold(ds: xr.Dataset, node: QualibrationNode) -> Dict[str, FitParameters]:
     """Find the qubit frequency by locating the above-threshold region of the signal.
 
     For each qubit, reads the thresholded ``state(qubit, detuning)`` trace
-    directly from the dataset. All detuning points where the state probability
-    is at or above ``signal_threshold`` are collected. The centre frequency is
-    the signal-weighted mean of those detunings, and the reported FWHM is the
-    full span of the above-threshold region.
+    directly from the dataset. The contiguous run of detuning points at or
+    above ``signal_threshold`` that contains the signal maximum is selected;
+    runs shorter than ``_MIN_THRESHOLD_RUN_POINTS`` are reported as failures.
+    The centre frequency is the signal-weighted mean of the run's detunings,
+    and the reported FWHM is the full span of the run.
 
     Parameters
     ----------
@@ -90,8 +117,8 @@ def find_frequency_by_threshold(ds: xr.Dataset, node: QualibrationNode) -> Dict[
         signal = ds.state.sel(qubit=qname, drop=True).transpose("detuning").values.astype(float)
         detuning = ds.detuning.values
 
-        above = signal >= threshold
-        if not np.any(above):
+        run = _contiguous_run_at_peak(signal, threshold)
+        if run is None:
             fit_results[qname] = FitParameters(
                 frequency=np.nan,
                 relative_freq=np.nan,
@@ -100,11 +127,13 @@ def find_frequency_by_threshold(ds: xr.Dataset, node: QualibrationNode) -> Dict[
             )
             continue
 
-        above_detunings = detuning[above]
-        above_signal = signal[above]
-
-        center_detuning = float(np.average(above_detunings, weights=above_signal))
-        width = float(above_detunings.max() - above_detunings.min())
+        run_detunings = detuning[run]
+        weights = signal[run]
+        if weights.sum() <= 0:
+            center_detuning = float(run_detunings.mean())
+        else:
+            center_detuning = float(np.average(run_detunings, weights=weights))
+        width = float(run_detunings.max() - run_detunings.min())
         abs_frequency = center_detuning + qubit.xy.RF_frequency
 
         fit_results[qname] = FitParameters(
@@ -178,8 +207,10 @@ def _extract_relevant_fit_parameters(fit: xr.Dataset, node: QualibrationNode):
     fit.fwhm.attrs = {"long_name": "qubit fwhm", "units": "Hz"}
 
     # Assess whether the fit was successful or not
-    freq_success = np.abs(res_freq) < node.parameters.frequency_span_in_mhz * 1e6 + full_freq
-    fwhm_success = np.abs(fwhm) < node.parameters.frequency_span_in_mhz * 1e6 + full_freq
+    # Detuning-based checks (NaN compares False, so failed fits are flagged as unsuccessful)
+    span_hz = node.parameters.frequency_span_in_mhz * 1e6
+    freq_success = np.abs(rel_freq) < span_hz / 2
+    fwhm_success = (fwhm > 0) & (fwhm < span_hz)
     success_criteria = freq_success & fwhm_success
     fit = fit.assign({"success": success_criteria})
 

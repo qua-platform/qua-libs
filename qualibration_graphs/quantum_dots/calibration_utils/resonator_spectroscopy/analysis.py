@@ -101,8 +101,10 @@ def _extract_relevant_fit_parameters(fit: xr.Dataset, node: QualibrationNode):
     fit = fit.assign_coords(fwhm=("sensor", fwhm.data))
     fit.fwhm.attrs = {"long_name": "resonator fwhm", "units": "Hz"}
     # Assess whether the fit was successful or not
-    freq_success = np.abs(res_freq.data) < node.parameters.frequency_span_in_mhz * 1e6 + full_freq
-    fwhm_success = np.abs(fwhm.data) < node.parameters.frequency_span_in_mhz * 1e6 + full_freq
+    # Detuning-based checks (NaN compares False, so failed fits are flagged as unsuccessful)
+    span_hz = node.parameters.frequency_span_in_mhz * 1e6
+    freq_success = np.abs(fitted_frequency_shift) < span_hz / 2
+    fwhm_success = (fwhm.data > 0) & (fwhm.data < span_hz)
     success_criteria = freq_success & fwhm_success
     fit = fit.assign_coords(success=("sensor", success_criteria))
 

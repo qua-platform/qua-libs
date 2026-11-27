@@ -59,7 +59,7 @@ def _bic(rss: float, n: int, k: int) -> float:
 
     BIC = n * ln(RSS/n) + k * ln(n)
     """
-    return n * np.log(rss / n) + k * np.log(n)
+    return n * np.log(max(rss, 1e-300) / n) + k * np.log(n)
 
 
 def _guess_peaks(x: np.ndarray, y: np.ndarray, n: int):
@@ -90,11 +90,13 @@ def _guess_peaks(x: np.ndarray, y: np.ndarray, n: int):
     return [(a, c, h) for a, c, h, _ in candidates[:n]]
 
 
-def _fit_lorentzians(x: np.ndarray, y: np.ndarray, n_peaks: int) -> Tuple[np.ndarray, float]:
+def _fit_lorentzians(x: np.ndarray, y: np.ndarray, n_peaks: int) -> Tuple[np.ndarray, float, bool]:
     """Fit *n_peaks* Lorentzians + offset using ``curve_fit`` with
     initial guesses from ``find_peaks``.
 
-    Returns (best_params, rss).
+    Returns (best_params, rss, converged). If ``curve_fit`` fails (no
+    convergence or invalid/NaN input), the initial guess is returned with
+    ``converged=False``.
     """
     guesses = _guess_peaks(x, y, n_peaks)
     baseline = float(np.median(y))
@@ -119,43 +121,45 @@ def _fit_lorentzians(x: np.ndarray, y: np.ndarray, n_peaks: int) -> Tuple[np.nda
 
     try:
         popt, _ = curve_fit(model, x, y, p0=p0, bounds=(lo, hi), maxfev=10000)
-    except RuntimeError:
-        popt = np.array(p0)
+        converged = True
+    except (RuntimeError, ValueError):
+        popt = np.array(p0, dtype=float)
+        converged = False
 
     rss = float(np.sum((y - model(x, *popt)) ** 2))
-    return popt, rss
+    return popt, rss, converged
 
 
 def _select_model(
     x: np.ndarray,
     y: np.ndarray,
     min_secondary_amp_ratio: float = 0.5,
-) -> Tuple[int, np.ndarray, float]:
+) -> Tuple[int, np.ndarray, float, bool]:
     """Fit 1-peak and 2-peak models and select by BIC.
 
-    The 2-peak model is only accepted when BIC prefers it *and* the
-    smaller peak has at least ``min_secondary_amp_ratio`` times the
-    amplitude of the larger peak.
+    The 2-peak model is only accepted when it converged, BIC prefers it
+    *and* the smaller peak has at least ``min_secondary_amp_ratio`` times
+    the amplitude of the larger peak.
 
-    Returns (n_peaks, params, rss).
+    Returns (n_peaks, params, rss, converged).
     """
     n = len(x)
 
-    params_1, rss_1 = _fit_lorentzians(x, y, 1)
+    params_1, rss_1, converged_1 = _fit_lorentzians(x, y, 1)
     bic_1 = _bic(rss_1, n, k=4)
 
-    params_2, rss_2 = _fit_lorentzians(x, y, 2)
+    params_2, rss_2, converged_2 = _fit_lorentzians(x, y, 2)
     bic_2 = _bic(rss_2, n, k=7)
 
     logger.info("BIC 1-peak: %.2f, BIC 2-peak: %.2f", bic_1, bic_2)
 
-    if bic_2 < bic_1:
+    if converged_2 and bic_2 < bic_1:
         _, peaks = _parse_peaks(params_2, 2)
         amps = sorted([abs(p.amplitude) for p in peaks], reverse=True)
         if amps[1] >= min_secondary_amp_ratio * amps[0]:
-            return 2, params_2, rss_2
+            return 2, params_2, rss_2, converged_2
 
-    return 1, params_1, rss_1
+    return 1, params_1, rss_1, converged_1
 
 
 def _parse_peaks(params: np.ndarray, n_peaks: int) -> Tuple[float, list]:
@@ -232,7 +236,7 @@ def fit_raw_data(ds: xr.Dataset, node: QualibrationNode) -> Tuple[xr.Dataset, di
         qubit = qubits_by_name[qname]
         y = ds.state.sel(qubit=qname, drop=True).transpose("detuning").values.astype(float)
 
-        n_peaks, params, rss = _select_model(detunings, y)
+        n_peaks, params, rss, converged = _select_model(detunings, y)
         offset, peaks = _parse_peaks(params, n_peaks)
 
         fit_curve_data[qi] = _lorentzian_model(detunings, offset, *params[1:])
@@ -255,7 +259,7 @@ def fit_raw_data(ds: xr.Dataset, node: QualibrationNode) -> Tuple[xr.Dataset, di
             readout_freq = readout_peak.center + qubit.xy.RF_frequency
 
         freq_span_hz = node.parameters.frequency_span_in_mhz * 1e6
-        success = bool(abs(qubit_detuning) < freq_span_hz / 2.0)
+        success = bool(converged and np.isfinite(qubit_detuning) and abs(qubit_detuning) < freq_span_hz / 2.0)
 
         positions.append(qubit_detuning)
         widths.append(primary.fwhm)
