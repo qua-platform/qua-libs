@@ -1,6 +1,6 @@
-# Custom State Macros
+# Custom Macros
 
-This folder contains custom initialize and measure macros for the quantum-dot
+This folder contains custom state-level and qubit-level macros for the spin qubit
 QUAM.
 
 Reference implementation details for the underlying macro infrastructure can
@@ -17,7 +17,7 @@ If you are editing macros for the first time, the goal is simple:
 
 Each macro in this folder should usually have:
 
-1. a macro class inheriting from `CustomMacro`
+1. a macro class inheriting from `CustomStateMacro` or `CustomQubitMacro`
 2. configurable fields declared directly on that macro dataclass
 3. an `apply(...)` method containing the QUA logic
 4. an `inferred_duration` property describing the macro duration, when known
@@ -26,7 +26,7 @@ Example:
 
 ```python
 @quam_dataclass
-class MyInitializeMacro(CustomMacro):
+class MyInitializeMacro(CustomStateMacro):
     ramp_duration: int = 200
     hold_duration: int = 400
 
@@ -43,10 +43,11 @@ class MyInitializeMacro(CustomMacro):
 
 ## What `Parameters` Means
 
-Every `CustomMacro` subclass automatically exposes a `Parameters` attribute. 
+Every `BaseCustomMacro` subclass automatically exposes a `Parameters` attribute. 
 The `Parameters` attribute is the bridge between a macro's necessary attributes, 
-and a Qualibrate node's `Parameters` usage. `CustomMacro` auto-generates the 
-`Parameters` class by reading the macro's class attributes. 
+and a Qualibrate node's `Parameters` usage. `BaseCustomMacro` auto-generates the 
+`Parameters` class from the fields declared on your macro class. Framework fields
+such as `id`, `duration`, `pulse_family` and `gate_suffix` are not included.
 
 `my_macros.py` uses it like this:
 
@@ -71,15 +72,15 @@ parameter fields are not mixed into `MacroParameters`.
 
 ## What `resolve_params(...)` Does
 
-`resolve_params(**kwargs)` is a convenience helper provided by `CustomMacro`.
-It builds a dictionary by iterating over the macro's dataclass fields and, for
-each field name, choosing between:
+`resolve_params(**kwargs)` is a convenience helper provided by `BaseCustomMacro`.
+It builds a dictionary by iterating over the fields declared on your macro class
+and, for each field name, choosing between:
 
 - the value currently stored on the macro instance, `self.<field_name>`
 - the override passed in `kwargs[field_name]`, if that override is not `None`
 
-More precisely, for every dataclass field on the macro, it does the equivalent
-of:
+More precisely, for every field declared on your macro class, it does the
+equivalent of:
 
 ```python
 override = kwargs.get(field_name)
@@ -88,7 +89,8 @@ value = self.<field_name> if override is None else override
 
 Two details are important:
 
-- it only considers dataclass field names already defined on the macro
+- it only considers field names declared on your macro class, so framework
+  fields such as `id` and `duration` are not in the dictionary
 - passing `None` is treated the same as not passing an override at all
 
 So `resolve_params(...)` is convenient to be able to pass override arguments
@@ -113,7 +115,7 @@ Example:
 
 ```python
 @quam_dataclass
-class MyInitializeMacro(CustomMacro):
+class MyInitializeMacro(CustomStateMacro):
     ramp_duration: int = 200
     hold_duration: int = 400
 
@@ -145,7 +147,7 @@ The same behavior can be written out directly:
 
 ```python
 @quam_dataclass
-class MyInitializeMacro(CustomMacro):
+class MyInitializeMacro(CustomStateMacro):
     ramp_duration: int = 200
     hold_duration: int = 400
 
@@ -182,7 +184,9 @@ If the duration cannot be known ahead of time, returning `None` is fine.
 
 ## Who `owner` Usually Is
 
-For these state macros, the `owner` is designed to be a `QuantumDotPair`. The reason for this 
+### State Macros
+
+For state macros, the `owner` is designed to be a `QuantumDotPair`. The reason for this 
 is that in many spin qubit/quantum dot experiments, initialization and measurement is done 
 pair-wise; our Quam structure mirrors this real, physical experimental structure. 
 
@@ -201,9 +205,79 @@ macro is reused underneath calls such as:
 
 The same idea applies to measure macros.
 
+### Qubit Macros 
+
+For qubit macros, the `owner` is designed to be a `Qubit` object. 
+
+## Qubit Macros and XY Gates
+
+`CustomQubitMacro` provides a default `apply(amplitude_scale=..., duration=...)`
+that plays one XY pulse. `gate_suffix` selects which pulse:
+`qubit.xy.operations[f"{pulse_family}_{gate_suffix}"]`. For example,
+`gate_suffix = "x180"` selects `gaussian_x180`, or `drag_x180` after
+`machine.set_pulse_family("drag")`.
+
+- If `gate_suffix` is `None` (the default), the default `apply` has no pulse to
+  play and raises `ValueError`. You must write your own `apply`.
+- If `gate_suffix` is set and you do not write `apply`, the default `apply`
+  plays the selected pulse.
+- If `gate_suffix` is set and you write your own `apply`, your `apply` replaces
+  the default one. The pulse is only played where your `apply` calls
+  `super().apply(...)`.
+
+### Replacing a built-in XY gate
+
+Calibration nodes find XY gates by name (`x180`, `x90`, ...), so a macro wired
+under one of those names is used by every node that calls it. Those nodes rely
+on three things:
+
+- `gate_suffix` is set, and `qubit.xy.operations` contains
+  `{pulse_family}_{gate_suffix}` for every pulse family you switch to. The macro
+  raises `KeyError` before playing or updating if it does not.
+- `apply(amplitude_scale=..., duration=...)` plays the pulse. If you write your
+  own `apply`, accept both arguments and pass them to `super().apply(...)`.
+  `duration` is in clock cycles (1 cycle = 4 ns).
+- `update(amplitude_scale=..., duration=...)`, which is already provided.
+  `amplitude_scale` multiplies the stored pulse amplitude and `duration` sets
+  the pulse length in ns. Other keywords update your own fields.
+
+The example below waits before playing the pulse. The pulse is played by the
+`super().apply(...)` line.
+
+```python
+@quam_dataclass
+class CustomX180Macro(CustomQubitMacro):
+    gate_suffix: str = "x180"
+    pre_wait: int = 4
+
+    def apply(self, amplitude_scale=None, duration=None, **kwargs):
+        params = self.resolve_params(**kwargs)
+        self.owner.idle(params["pre_wait"])
+        super().apply(amplitude_scale=amplitude_scale, duration=duration)
+```
+
+### Macros with no XY pulse
+
+Leave `gate_suffix` as `None` and write your own `apply(...)`, without calling
+`super().apply(...)`. For example, an exchange-only gate that steps the qubit to
+a voltage point:
+
+```python
+@quam_dataclass
+class CustomEOMacro(CustomQubitMacro):
+    point_name: str = "exchange"
+    point_duration: int = 100
+
+    def apply(self, **kwargs):
+        params = self.resolve_params(**kwargs)
+        self.owner.step_to_point(params["point_name"], duration=params["point_duration"])
+```
+
 ## Where To Start
 
-- `initialize_macros.py`: edit this when you want to customize how the system
-  is prepared before an experiment.
-- `measure_macros.py`: edit this when you want to customize the readout flow or
-  expose readout-specific parameters.
+- `state_macros/initialize_macros.py`: edit this when you want to customize how
+  the system is prepared before an experiment.
+- `state_macros/measure_macros.py`: edit this when you want to customize the
+  readout flow or expose readout-specific parameters.
+- `qubit_macros/x_macro.py`: edit this when you want to replace a built-in XY
+  gate, or add a qubit-level gate with no XY pulse.

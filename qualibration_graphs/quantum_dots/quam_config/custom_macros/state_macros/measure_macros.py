@@ -6,9 +6,9 @@ be found in the
 
 Use the same pattern as in ``initialize_macros.py``:
 
-1. Subclass ``CustomMacro``.
+1. Subclass ``CustomStateMacro``.
 2. Put configurable fields directly on the macro dataclass.
-3. Let ``CustomMacro.Parameters`` automatically expose those fields to
+3. Let ``CustomStateMacro.Parameters`` automatically expose those fields to
    ``quam_config/my_macros.py`` as an optional parameter model. Those fields
    are exposed in nodes when the macro is selected in ``selected_macros``.
 4. Implement ``inferred_duration`` when you can estimate how long the macro
@@ -21,7 +21,7 @@ or extend it when your lab needs custom readout behaviour beyond the
 default measure macro provided by ``quam-builder``.
 """
 
-from quam_builder.architecture.quantum_dots import CustomMacro
+from quam_builder.architecture.quantum_dots import CustomStateMacro
 from quam.core import quam_dataclass
 
 __all__ = [
@@ -33,7 +33,7 @@ __all__ = [
 ###########################
 
 @quam_dataclass
-class MeasureMacro(CustomMacro):
+class MeasureMacro(CustomStateMacro):
     """Minimal example measure macro."""
     measure_macro_point_duration: int = 1000
     """Example hold duration for a custom measure point."""
