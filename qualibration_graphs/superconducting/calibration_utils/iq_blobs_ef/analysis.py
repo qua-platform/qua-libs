@@ -182,7 +182,7 @@ def _extract_relevant_fit_parameters(fit: xr.Dataset, node: QualibrationNode):
         for q in fit.qubit.values
     }
 
-    fit = fit.groupby("qubit").apply(center_matrix)
+    fit = fit.groupby("qubit").apply(lambda da: confusion_matrix(center_matrix(da)))
 
     return fit, fit_results
 
@@ -197,3 +197,31 @@ def center_matrix(da: xr.DataArray) -> xr.DataArray:
         ]
     )
     return da.assign(center_matrix=(["I", "Q"], center))
+
+
+def confusion_matrix(da: xr.Dataset) -> xr.Dataset:
+    """Fraction of shots prepared in g, e, f (rows) that are assigned to g, e, f (columns).
+
+    Each shot goes to the center with the smallest ``|dI| + |dQ|``, the rule ``readout_state_gef``
+    uses on the OPX, so the matrix describes the labels that leakage RB later corrects.
+    """
+    centers = da.center_matrix.values
+    matrix = np.zeros((3, 3))
+    for p, state in enumerate("gef"):
+        i_shots = da[f"I{state}"].values.ravel()
+        q_shots = da[f"Q{state}"].values.ravel()
+        distance = np.abs(i_shots[:, None] - centers[:, 0]) + np.abs(q_shots[:, None] - centers[:, 1])
+        matrix[p] = np.bincount(distance.argmin(axis=1), minlength=3) / len(i_shots)
+    return da.assign(confusion_matrix=(["prepared", "measured"], matrix))
+
+
+def gef_centers_in_raw_adc(center_matrix_volts: np.ndarray, readout_length: float) -> list:
+    """Invert ``convert_IQ_to_V`` so ``gef_centers`` match the QUA ``measure`` output.
+
+    ``process_raw_dataset`` scales I/Q with ``convert_IQ_to_V``, which always uses
+    ``operations["readout"].length``. The inverse must use that same length even when the
+    node played ``readout_GEF``. Using the GEF pulse length inflates the stored centers by
+    ``L_GEF / L_readout`` and makes ``readout_state_gef`` mis-assign |e> as |g>.
+    """
+    scaled = np.asarray(center_matrix_volts, dtype=float) * readout_length / 2**12
+    return [[float(i), float(q_val)] for i, q_val in scaled.tolist()]
