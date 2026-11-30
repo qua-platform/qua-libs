@@ -228,10 +228,11 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                 for i in range(num_sensors):
                     # The averaged data for each (x, y) pixel is saved to the streams
                     # Individual shots are not retained.
-                    # .buffer(len(y)).buffer(len(x)) : group into 2D grid
+                    # .buffer(len(x)).buffer(len(y)) : group into a (y, x) grid. The dc_lists step x fastest
+                    #   (see ScanMode.get_idxs), matching the (sensor, y_volts, x_volts) sweep axes.
                     # .average() : average over all shots (n_avg repetitions)
-                    I_st[i].buffer(len(y_volts)).buffer(len(x_volts)).average().save(f"I{i}")
-                    Q_st[i].buffer(len(y_volts)).buffer(len(x_volts)).average().save(f"Q{i}")
+                    I_st[i].buffer(len(x_volts)).buffer(len(y_volts)).average().save(f"I{i}")
+                    Q_st[i].buffer(len(x_volts)).buffer(len(y_volts)).average().save(f"Q{i}")
 
 
 # %% {Simulate}

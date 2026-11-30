@@ -66,9 +66,9 @@ def build_qua_program_with_mixed_axes(
             pixel_hold_duration = node.parameters.hold_duration + max(
                 s.readout_resonator.operations["readout"].length for s in multiplexed_sensors.values()
             )
-            # ── OUTER LOOP: slow axis (x) ─────────────────────────
+            # ── OUTER LOOP: slow axis (QDAC) ──────────────────────
             with for_(slow_counter, 0, slow_counter < slow_axis_len, slow_counter + 1):
-                # one QDAC trigger per x_volts step (dc_list advances X)
+                # one QDAC trigger per slow-axis step (dc_list advances the slow axis)
                 trigger_gate.physical_channel.play("trigger")
 
                 # ── MIDDLE LOOP: average over shots ───────────────────────
@@ -79,21 +79,21 @@ def build_qua_program_with_mixed_axes(
 
                     if node.parameters.per_line_wait > 0:
                         # Optional settle time at the start of each scan line
-                        # Set the y value to the first value on the y axis
+                        # Set the fast axis to its first value
                         seq.ramp_to_voltages(
                             {fast_obj.name: float(fast_axis_values[0])},
                             duration=node.parameters.per_line_wait,
                             ramp_duration=node.parameters.ramp_duration,
                         )
 
-                    # Wait for QDAC to settle at the new X voltage
+                    # Wait for QDAC to settle at the new slow-axis voltage
                     # First a global wait command in clock cycles, and then ensure that the sticky duration for this time is also tracked.
                     wait(node.parameters.post_trigger_wait_ns // 4)
                     seq.track_sticky_duration(node.parameters.post_trigger_wait_ns)
                     # seq.step_to_voltages({}, duration=node.parameters.post_trigger_wait_ns)
 
-                    # ── INNER LOOP: fast axis (y) ──────────────────────
-                    # OPX ramps Y through y_volts (scan_mode sets order)
+                    # ── INNER LOOP: fast axis (OPX) ────────────────────
+                    # OPX ramps the fast axis through fast_axis_values in plain (linear) order
                     with for_(*from_array(fast_value, fast_axis_values)):
                         seq.ramp_to_voltages(
                             {fast_obj.name: fast_value},
@@ -135,8 +135,9 @@ def build_qua_program_with_mixed_axes(
             for i in range(num_sensors):
                 # The averaged data for each (x, y) pixel is saved to the streams
                 # Individual shots are not retained.
-                # .buffer(len(y)).buffer(len(x)) : group into 2D grid (y fast, x slow)
-                # .average() : average over all shots (n_avg repetitions)
+                # .buffer(len(fast)) : one line along the fast (OPX) axis
+                # .buffer(n_avg).map(average()) : average that line over n_avg shots
+                # .buffer(len(slow)) : stack the lines into a (slow, fast) grid
                 I_st[i].buffer(len(fast_axis_values)).buffer(n_avg).map(FUNCTIONS.average()).buffer(
                     len(slow_axis_values)
                 ).save(f"I{i}")
