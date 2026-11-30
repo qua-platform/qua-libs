@@ -1,7 +1,6 @@
-"""Plot raw CKP maps, Ramsey diagnostics and matched photon occupations."""
+"""Plot raw CKP maps and fitted photon occupations."""
 
 import matplotlib.pyplot as plt
-import numpy as np
 
 
 def plot_ckp(ds, fit_results):
@@ -39,48 +38,4 @@ def plot_ckp(ds, fit_results):
 
         figure.tight_layout()
         figures[f"ckp_{name}"] = figure
-    return figures
-
-
-def plot_ramsey(ds, fit_results):
-    """Plot Ramsey contrast, phase and the matched CKP photon comparison."""
-    figures = {}
-    for name in ds.qubit.values:
-        selected = ds.sel(qubit=name)
-        result = fit_results[str(name)]
-        figure, axes = plt.subplots(1, 3, figsize=(15, 4))
-        reference_phase = selected.ramsey_phase_rad.isel(amp_factor=0)
-        for ai, amplitude in enumerate(ds.amp_factor.values):
-            color = plt.get_cmap("tab10")(ai)
-            valid = selected.ramsey_fit_mask.isel(amp_factor=ai).astype(bool)
-            axes[0].plot(
-                ds.duration, selected.ramsey_contrast.isel(amp_factor=ai), ".-", label=f"amp={amplitude:g}", color=color
-            )
-            delta = selected.ramsey_phase_rad.isel(amp_factor=ai) - reference_phase
-            axes[1].plot(ds.duration.where(valid), np.angle(np.exp(1j * delta)), ".", color=color)
-            model = selected.coherence_ratio_fit_real.isel(amp_factor=ai) + 1j * selected.coherence_ratio_fit_imag.isel(
-                amp_factor=ai
-            )
-            axes[1].plot(ds.duration.where(valid), np.angle(model), "-", color=color)
-            axes[0].plot(ds.duration, selected.ramsey_contrast.isel(amp_factor=0) * abs(model), "--", color=color)
-        axes[0].set(xlabel="drive duration (ns)", ylabel="Ramsey contrast", ylim=(0, 1.05))
-        axes[0].legend(fontsize=8)
-        axes[1].set(xlabel="drive duration (ns)", ylabel="phase relative to zero drive (rad)")
-        axes[2].errorbar(
-            ds.amp_factor, selected.photon_number, yerr=selected.photon_number_uncertainty, fmt="o", label="Ramsey"
-        )
-        axes[2].errorbar(
-            ds.amp_factor,
-            selected.ckp_photon_number,
-            yerr=selected.ckp_photon_number_uncertainty,
-            fmt="s-",
-            label="CKP",
-        )
-        axes[2].set(xlabel="readout amplitude factor", ylabel="ground-state steady-state photon number")
-        axes[2].legend()
-        for axis in axes:
-            axis.grid(alpha=0.25)
-        figure.suptitle(f"{name}: matched Ramsey / CKP photon calibration; resolved={result['amp_success']}")
-        figure.tight_layout()
-        figures[f"photon_comparison_{name}"] = figure
     return figures

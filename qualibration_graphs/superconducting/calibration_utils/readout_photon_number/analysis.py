@@ -1,4 +1,4 @@
-"""Fit CKP Stark ridges and finite-pulse Ramsey coherence.
+"""Fit CKP Stark ridges.
 
 CKP follows Sank et al., Phys. Rev. Applied 23, 024055 (2025), Eq. (7):
 https://doi.org/10.1103/PhysRevApplied.23.024055
@@ -12,12 +12,12 @@ from quam.components.pulses import SquareReadoutPulse
 
 
 def validate_drive(qubits, parameters):
-    """Require the same calibrated square voltage for both protocols."""
+    """Require a calibrated square readout pulse."""
     metadata = {}
     for q in qubits:
         pulse = q.resonator.operations[parameters.operation]
         if not isinstance(pulse, SquareReadoutPulse):
-            raise ValueError("Use a SquareReadoutPulse for CKP and Ramsey (e.g. readout_square)")
+            raise ValueError("Use a SquareReadoutPulse for CKP (e.g. readout_square)")
         metadata[q.name] = {
             "operation": parameters.operation,
             "base_amplitude_v": float(pulse.amplitude),
@@ -181,138 +181,4 @@ def fit_ckp(ds, parameters):
     ds["stark_ridge_fit_mhz"] = (dims, fitted)
     ds["photon_number"] = (("qubit", "amp_factor"), photon)
     ds["photon_number_uncertainty"] = (("qubit", "amp_factor"), photon_error)
-    return ds, results
-
-
-def ramsey_kernel(durations_ns, idle_ns, chi_mhz, linewidth_mhz, ground_detuning_mhz, drive_detuning_mhz):
-    """Log QUA fringe phasor per steady-state ground photon, including ring-up and ring-down.
-
-    Integrate alpha_e * conj(alpha_g) analytically for a square drive starting
-    with an empty cavity. Re gives Stark phase; Im gives measurement dephasing.
-    """
-    chi = 2 * np.pi * chi_mhz * 1e-3
-    kappa = 2 * np.pi * linewidth_mhz * 1e-3
-    delta_g = 2 * np.pi * (ground_detuning_mhz - drive_detuning_mhz) * 1e-3
-    bg, be = kappa / 2 + 1j * delta_g, kappa / 2 + 1j * (delta_g + 2 * chi)
-    bgc = np.conj(bg)
-    t = np.asarray(durations_ns, float)
-    scale = abs(bg) ** 2 / (be * bgc)
-    integral = scale * (
-        t - (1 - np.exp(-be * t)) / be - (1 - np.exp(-bgc * t)) / bgc + (1 - np.exp(-(be + bgc) * t)) / (be + bgc)
-    )
-    beta_end = scale * (1 - np.exp(-be * t)) * (1 - np.exp(-bgc * t))
-    integral += beta_end * (1 - np.exp(-(be + bgc) * idle_ns)) / (be + bgc)
-    # Positive QUA frame rotation adds lab RF phase. For the fitted
-    # cos(theta) - i*sin(theta) phasor, Stark phase is minus the rho_ge phase.
-    return 2 * chi * (integral.imag - 1j * integral.real)
-
-
-def fit_ramsey(ds, parameters, ckp_results):
-    """Estimate photon number from complex Ramsey fringes, excluding lost contrast."""
-    ds = ds.copy()
-    frames = np.asarray(ds.frame)
-    design = np.column_stack([np.ones(len(frames)), np.cos(2 * np.pi * frames), np.sin(2 * np.pi * frames)])
-    dims = ("qubit", "amp_factor", "duration")
-    signal = np.asarray(ds.state.transpose(*dims, "frame"))
-    coefficients = np.linalg.lstsq(design, signal.reshape(-1, len(frames)).T, rcond=None)[0]
-    phasor = (coefficients[1] - 1j * coefficients[2]).reshape(signal.shape[:-1])
-    contrast = 2 * np.abs(phasor)
-    fit_mask = np.zeros(phasor.shape, dtype=np.int8)
-    photon = np.full(signal.shape[:2], np.nan)
-    error = np.full_like(photon, np.nan)
-    predicted = np.full(phasor.shape, np.nan + 1j * np.nan)
-    results = {}
-    for qi, name in enumerate(ds.qubit.values):
-        calibration = ckp_results[str(name)]
-        if not calibration["success"]:
-            raise ValueError(f"CKP calibration failed for {name}")
-        kernel = ramsey_kernel(
-            np.asarray(ds.duration),
-            parameters.post_drive_idle_ns,
-            calibration["chi_mhz"],
-            calibration["linewidth_mhz"],
-            calibration["resonator_ground_detuning_mhz"],
-            parameters.drive_detuning_mhz,
-        )
-        if np.exp(-calibration["kappa_rad_per_ns"] * parameters.post_drive_idle_ns) > 0.01:
-            raise ValueError("Increase post_drive_idle_ns: residual photons would perturb the second x90 gate")
-        fit_mask[qi, 0] = contrast[qi, 0] >= parameters.min_contrast
-        reference = phasor[qi, 0]
-        ratio = np.divide(phasor[qi], reference, out=np.full_like(phasor[qi], np.nan), where=np.abs(reference) > 0)
-        photon[qi, 0], error[qi, 0] = 0, 0
-        predicted[qi, 0] = 1
-        success = [bool(np.count_nonzero(contrast[qi, 0] >= parameters.min_contrast) >= 5)]
-        residual_rms = [0.0]
-        for ai in range(1, ds.sizes["amp_factor"]):
-            valid = (contrast[qi, ai] >= parameters.min_contrast) & (contrast[qi, 0] >= parameters.min_contrast)
-            valid &= np.isfinite(ratio[ai])
-            fit_mask[qi, ai] = valid
-            if np.count_nonzero(valid) < 5:
-                success.append(False)
-                residual_rms.append(float("nan"))
-                continue
-
-            def residual(n):
-                difference = (np.exp(kernel[valid] * n[0]) - ratio[ai, valid]) * np.abs(reference[valid])
-                return np.r_[difference.real, difference.imag]
-
-            candidates = [
-                least_squares(residual, [n], bounds=(0, parameters.max_photon_number))
-                for n in np.linspace(0.001, parameters.max_photon_number * 0.99, 25)
-            ]
-            best = min(candidates, key=lambda fit: fit.cost)
-            n = best.x[0]
-            variance = 2 * best.cost / max(2 * np.count_nonzero(valid) - 1, 1)
-            sigma = np.sqrt(variance / max(float((best.jac.T @ best.jac)[0, 0]), 1e-20))
-            ambiguous = any(
-                abs(other.x[0] - n) > max(3 * sigma, 0.1) and other.cost <= best.cost * 1.1 + 1e-10
-                for other in candidates
-            )
-            rms = float(np.sqrt(np.mean(residual([n]) ** 2)))
-            residual_rms.append(rms)
-            # Conservative shot-noise limit includes uncertainty in the reference fringe.
-            noise_limit = 3 * np.sqrt(1 / (parameters.num_shots * len(frames)))
-            resolved = (
-                best.success
-                and not ambiguous
-                and n < parameters.max_photon_number * 0.99
-                and sigma < max(n, 0.1)
-                and rms <= noise_limit
-            )
-            success.append(bool(resolved))
-            if resolved:
-                photon[qi, ai], error[qi, ai] = n, sigma
-                predicted[qi, ai] = np.exp(kernel * n)
-        ckp_n = np.asarray(calibration["photon_number"])
-        ckp_error = np.asarray(calibration["photon_number_uncertainty"])
-        combined = np.sqrt(error[qi] ** 2 + ckp_error**2)
-        difference = photon[qi] - ckp_n
-        results[str(name)] = {
-            "success": bool(all(success)),
-            "amp_success": success,
-            "fringe_residual_rms": residual_rms,
-            "amp_factors": np.asarray(ds.amp_factor).tolist(),
-            "photon_number": photon[qi].tolist(),
-            "photon_number_uncertainty": error[qi].tolist(),
-            "ckp_photon_number": ckp_n.tolist(),
-            "ckp_photon_number_uncertainty": ckp_error.tolist(),
-            "difference": difference.tolist(),
-            "consistent_within_2sigma": [
-                bool(ok and abs(delta) <= 2 * sigma) for ok, delta, sigma in zip(success, difference, combined)
-            ],
-            "uncertainty_note": "Ramsey statistical errors are conditional on CKP chi/kappa; methods share calibration uncertainty",
-            "photon_definition": calibration["photon_definition"],
-        }
-    ds["ramsey_contrast"] = (dims, contrast)
-    ds["ramsey_fit_mask"] = (dims, fit_mask)
-    ds["ramsey_phase_rad"] = (dims, np.angle(phasor))
-    ds["coherence_ratio_fit_real"] = (dims, predicted.real)
-    ds["coherence_ratio_fit_imag"] = (dims, predicted.imag)
-    ds["photon_number"] = (("qubit", "amp_factor"), photon)
-    ds["photon_number_uncertainty"] = (("qubit", "amp_factor"), error)
-    ds["ckp_photon_number"] = (("qubit", "amp_factor"), [ckp_results[str(q)]["photon_number"] for q in ds.qubit.values])
-    ds["ckp_photon_number_uncertainty"] = (
-        ("qubit", "amp_factor"),
-        [ckp_results[str(q)]["photon_number_uncertainty"] for q in ds.qubit.values],
-    )
     return ds, results

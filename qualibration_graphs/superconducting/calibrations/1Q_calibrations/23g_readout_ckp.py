@@ -38,7 +38,7 @@ State update:
 """
 
 node = QualibrationNode[CKPParameters, Quam](
-    name="23f_readout_ckp",
+    name="23g_readout_ckp",
     description=description,
     parameters=CKPParameters(),
     machine=Quam.load(),

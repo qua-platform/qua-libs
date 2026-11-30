@@ -1,4 +1,4 @@
-"""Matched square-drive sweeps for CKP and Ramsey photon calibration."""
+"""Square-drive sweeps for the CKP readout characterization."""
 
 import numpy as np
 from pydantic import Field, model_validator
@@ -15,7 +15,6 @@ class NodeSpecificParameters(RunnableParameters):
     drive_detuning_mhz: float = 0.0
     """Drive frequency relative to the calibrated resonator frequency."""
     ringdown_wait_ns: int = Field(default=3000, ge=16)
-    min_contrast: float = Field(default=0.08, gt=0, lt=1)
 
     @model_validator(mode="after")
     def validate_sweeps(self):
@@ -47,23 +46,8 @@ class CKPSpecificParameters(NodeSpecificParameters):
     min_line_contrast: float = Field(default=0.08, gt=0, lt=1)
 
 
-class RamseySpecificParameters(NodeSpecificParameters):
-    ckp_data_id: int | None = None
-    """Successful 23f CKP run supplying measured chi, kappa and the comparison curve."""
-    min_duration_ns: int = Field(default=16, ge=16)
-    max_duration_ns: int = Field(default=512, ge=32)
-    duration_step_ns: int = Field(default=16, ge=4)
-    num_frame_rotations: int = Field(default=12, ge=5)
-    post_drive_idle_ns: int = Field(default=3000, ge=16)
-    max_photon_number: float = Field(default=100.0, gt=0)
-
-
 class CKPParameters(NodeParameters, CommonNodeParameters, CKPSpecificParameters, QubitsExperimentNodeParameters):
-    """Parameters for 23f_readout_ckp."""
-
-
-class RamseyParameters(NodeParameters, CommonNodeParameters, RamseySpecificParameters, QubitsExperimentNodeParameters):
-    """Parameters for 23e_readout_photon_ramsey."""
+    """Parameters for 23g_readout_ckp."""
 
 
 def sweep_values(start, stop, step):
