@@ -24,9 +24,10 @@ class NodeSpecificParameters(RunnableParameters):
     """Number of averages to perform. Default is 100."""
     operation: Literal["cz_flattop", "cz_unipolar", "cz_bipolar", "cz_flattop_erf", "cz_SNZ"] = "cz_unipolar"
     """Type of CZ operation to perform."""
-    single_qubit_basis: Literal["XZ", "XY"] = "XZ"
-    """Single-qubit gate set. ``XZ``: virtual Z (``rz`` as frame rotation), basis {cz, rz, sx, x}, as on main.
-    ``XY``: analog Y (y90 / y180 / -y90 pulses), basis {cz, sx, x, ry, y}. Default is XZ."""
+    single_qubit_basis: Optional[Literal["XZ", "XY"]] = None
+    """Obsolete. Leave unset: 37a / 37b always run the single host XZ-to-XY phase-folded path. Any explicit value is
+    rejected before acquisition (:func:`reject_obsolete_single_qubit_basis`). Kept so that the parameters of earlier
+    XY / XZ records still load for analysis. Default is None."""
     use_state_discrimination: bool = True
     """Whether to use state discrimination for readout. Default is True."""
     max_circuit_depth: int = 64
@@ -77,6 +78,20 @@ class Parameters(
     """Combined parameters for two-qubit randomized benchmarking experiments."""
 
     targets_name: ClassVar[str] = "qubit_pairs"
+
+
+def reject_obsolete_single_qubit_basis(parameters) -> None:
+    """Refuse an explicit ``single_qubit_basis`` before acquisition, with the migration path."""
+    basis = getattr(parameters, "single_qubit_basis", None)
+    if basis is None:
+        return
+    raise ValueError(
+        f"single_qubit_basis={basis!r} is obsolete and is no longer a choice. 37a / 37b now run only the single host "
+        "XZ-to-XY phase-folded path: transpile to {cz, rz, sx, x} (optimization_level=1), lower with "
+        "lower_xz_circuit_to_opcodes, pack opcodes 0-49, validate the calibrated XY operations with "
+        "preflight_xy_operations, and dispatch with play_phase_folded_gate. Unset single_qubit_basis (remove it from the "
+        "node parameters or the graph) and rerun. XY (v3) and XZ (v4) records still load for analysis."
+    )
 
 
 # Named dimension order after fetch (must match QuaProgramHandler stream buffers).

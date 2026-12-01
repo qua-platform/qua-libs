@@ -1,7 +1,7 @@
 """QUA program utilities for two-qubit randomized benchmarking.
 
-Gate playback uses an unsafe switch over opcodes 0–37 only. Readout, science
-save, reset, and frame cleanup run once per circuit outside that switch.
+Gate playback is one phase-folded switch over opcodes 0-49 (:func:`play_phase_folded_gate`). Readout, science save,
+reset, and frame cleanup run once per circuit outside that switch.
 """
 
 from __future__ import annotations
@@ -24,20 +24,17 @@ from .gate_mapping import (
 )
 from .packing import (
     PHASE_FOLDED_PAD_VALUE,
-    SingleQubitBasis,
-    build_packed_depth_chunks,
-    flatten_padded_chunks,
-    pack_circuits,
+    build_phase_folded_depth_chunks,
+    flatten_phase_folded_chunks,
+    pack_phase_folded_circuits,
     packed_packet_words,
-    validate_circuit_list,
+    validate_phase_folded_circuit_list,
 )
 
-# Padding value used to fill input-stream chunks to the declared array size.
-# 37 maps to case_(37) -> idle_2q (wait(4) on both qubits). It is defensive only:
-# packed circuit ranges never include trailing pad words, so these slots are not
-# played. Picking an in-range case_ value guarantees that an off-by-one would
-# land on a known no-op rather than undefined behavior under switch_(..., unsafe=True).
-INPUT_STREAM_PAD_VALUE = 37
+# Padding value used to fill input-stream chunks to the declared array size. Opcode 0 is the deliberate timed idle, but
+# padding sits after the last parsed circuit, so pad words are never played.
+PHASE_FOLDED_INPUT_STREAM_PAD_VALUE = PHASE_FOLDED_PAD_VALUE
+PHASE_FOLDED_XY_OPERATIONS = tuple(PHASE_FOLDED_QUA_PULSES.values())
 
 # OPX QUA variable budget is ~16000; leave headroom for streams, counters, etc.
 OPX_QUA_VARIABLE_BUDGET = 16000
@@ -47,6 +44,10 @@ _ALIGN_ELEMENTS_KW = "align_elements"
 
 class CzAlignElementsUnavailable(RuntimeError):
     """Installed CZ macro cannot opt out of explicit aligns (would be a silent no-op)."""
+
+
+class XYOperationsUnavailable(RuntimeError):
+    """A calibrated phase-folded XY operation is missing on a qubit of the pair."""
 
 
 def _iter_qubit_pairs(qubit_pairs):
@@ -94,6 +95,19 @@ def preflight_cz_align_elements(qubit_pairs, cz_operation: str) -> None:
         require_cz_align_elements(macros[cz_operation], cz_operation=cz_operation, pair_label=pair_label)
 
 
+def preflight_xy_operations(qubit_pair) -> None:
+    """Require all six phase-folded XY operations on both qubits of every pair before acquisition."""
+    for qp in _iter_qubit_pairs(qubit_pair):
+        pair_label = str(getattr(qp, "name", qp))
+        for role, qubit in (("control", qp.qubit_control), ("target", qp.qubit_target)):
+            missing = [op for op in PHASE_FOLDED_XY_OPERATIONS if op not in qubit.xy.operations]
+            if missing:
+                raise XYOperationsUnavailable(
+                    f"Qubit pair {pair_label} {role} xy is missing calibrated operations {missing}; "
+                    f"phase-folded RB needs all of {list(PHASE_FOLDED_XY_OPERATIONS)} on both qubits."
+                )
+
+
 def compute_rb_circuit_memory_stats(
     circuits_as_ints: list[list[int]],
     circuit_depths: list[int],
@@ -101,15 +115,14 @@ def compute_rb_circuit_memory_stats(
 ) -> dict:
     """Summarize encoded RB circuit sizes for memory validation and logging.
 
-    ``circuits_as_ints`` is gate-only (opcodes 0–37), depth-major: all sequences
-    for depth[0], then depth[1], ... Headers are not stored in these lists.
+    ``circuits_as_ints`` is gate-only (opcodes 0-49), depth-major: all sequences for depth[0], then depth[1], ...
+    Headers are not stored in these lists.
 
     Returns:
-        Dict with keys ``num_circuits``, ``total_ints`` (packed packet words),
-        ``total_gates``, ``max_circuit_ints``, ``max_circuit_depth``, and
-        ``per_depth``.
+        Dict with keys ``num_circuits``, ``total_ints`` (packed packet words), ``total_gates``, ``max_circuit_ints``,
+        ``max_circuit_depth``, and ``per_depth``.
     """
-    gates = validate_circuit_list(
+    gates = validate_phase_folded_circuit_list(
         circuits_as_ints,
         circuit_depths=circuit_depths,
         num_circuits_per_depth=num_circuits_per_depth,
@@ -173,7 +186,7 @@ def format_per_depth_chunk_summary(
         else:
             sizes = " + ".join(str(n) for n in chunk_lengths)
         lines.append(
-            f"  depth={depth}: {len(sub_chunks)} sub-chunk(s), " f"{sizes} words (depth total {sum(chunk_lengths)})"
+            f"  depth={depth}: {len(sub_chunks)} sub-chunk(s), {sizes} words (depth total {sum(chunk_lengths)})"
         )
     lines.append(f"  → {total_sub_chunks} sub-chunk(s) total (one host push per sub-chunk per pair)")
     return "\n".join(lines)
@@ -228,117 +241,6 @@ def validate_without_inputstream_path(stats: dict, max_chunk_ints: int) -> None:
     )
 
 
-def split_list_by_integer_count(lst: list, max_count: int) -> list[list]:
-    """
-    Split a list into batches where each batch contains at most max_count items.
-
-    Args:
-        lst: The list to split.
-        max_count: Maximum number of items per batch.
-
-    Returns:
-        List of lists, where each sublist has at most max_count items.
-    """
-    return [lst[i : i + max_count] for i in range(0, len(lst), max_count)]
-
-
-def build_single_depth_chunks(
-    circuits_as_ints: list[list[int]],
-    circuit_depths: list[int],
-    num_circuits_per_depth: int,
-    max_chunk_ints: int,
-    per_depth: list[dict] | None = None,
-) -> tuple[list[list[list[int]]], int]:
-    """Pack gate-only circuits into per-depth length-delimited input-stream chunks.
-
-    Wrapper around :func:`build_packed_depth_chunks`. ``per_depth`` is accepted
-    for call-site compatibility and is unused (packing validates on its own).
-    """
-    del per_depth
-    return build_packed_depth_chunks(
-        circuits_as_ints,
-        circuit_depths,
-        num_circuits_per_depth,
-        max_chunk_ints,
-    )
-
-
-# 1Q slots 0-4 (slot 5 is idle). XY plays analog pulses; XZ plays x90 / x180 and virtual Z frames.
-_XY_PULSES = {0: "x90", 1: "x180", 2: "y90", 3: "y180", 4: "-y90"}
-_XZ_FRAME_ANGLES = {2: np.pi / 2, 3: np.pi, 4: 3 * np.pi / 2}
-IDLE_SLOT = 5
-
-
-def _play_slot(xy, slot: int, single_qubit_basis: SingleQubitBasis) -> None:
-    """Play one single-qubit slot on an XY element; the idle slot plays nothing."""
-    if slot == IDLE_SLOT:
-        return
-    if single_qubit_basis == "XZ" and slot in _XZ_FRAME_ANGLES:
-        xy.frame_rotation(_XZ_FRAME_ANGLES[slot])
-        return
-    xy.play(_XY_PULSES[slot])
-
-
-def play_gate(
-    gate: QuaVariable,
-    qubit_pair: Quam.qubit_pair_type,
-    single_qubit_basis: SingleQubitBasis,
-    cz_operation: str = "cz_unipolar",
-):
-    """Play one coherent RB layer (opcodes 0–37) with no readout or explicit align.
-
-    Single-qubit slots 0–4 are ``x90`` / ``x180`` plus either analog Y pulses (``XY``) or
-    ``frame_rotation`` virtual Z (``XZ``). CZ uses ``apply(align_elements=False)`` after
-    :func:`preflight_cz_align_elements`, then ``wait(4)`` on both XY so the compiler occupies those
-    elements for the flux case; the CZ case never plays an XY pulse. Circuit-boundary
-    align/readout/reset lives in :func:`readout_save_and_reset`.
-    """
-    preflight_cz_align_elements(qubit_pair, cz_operation)
-
-    with switch_(gate, unsafe=True):
-        for opcode in range(35):
-            with case_(opcode):
-                control_slot, target_slot = divmod(opcode, 6)
-                for qp in qubit_pair.values():
-                    _play_slot(qp.qubit_control.xy, control_slot, single_qubit_basis)
-                    _play_slot(qp.qubit_target.xy, target_slot, single_qubit_basis)
-        with case_(35):  # idle gate
-            for qp in qubit_pair.values():
-                qp.qubit_control.wait(4)
-                qp.qubit_target.wait(4)
-        with case_(36):  # CZ
-            for qp in qubit_pair.values():
-                qp.macros[cz_operation].apply(align_elements=False)
-                qp.qubit_control.xy.wait(4)
-                qp.qubit_target.xy.wait(4)
-        with case_(37):  # idle_2q
-            for qp in qubit_pair.values():
-                qp.qubit_control.wait(4)
-                qp.qubit_target.wait(4)
-
-
-# Phase-folded dispatcher (Node C). The legacy play_gate above keeps the 0-37 table until Node D cuts over.
-PHASE_FOLDED_INPUT_STREAM_PAD_VALUE = PHASE_FOLDED_PAD_VALUE
-PHASE_FOLDED_XY_OPERATIONS = tuple(PHASE_FOLDED_QUA_PULSES.values())
-
-
-class XYOperationsUnavailable(RuntimeError):
-    """A calibrated phase-folded XY operation is missing on a qubit of the pair."""
-
-
-def preflight_xy_operations(qubit_pair) -> None:
-    """Require all six phase-folded XY operations on both qubits of every pair before acquisition."""
-    for qp in _iter_qubit_pairs(qubit_pair):
-        pair_label = str(getattr(qp, "name", qp))
-        for role, qubit in (("control", qp.qubit_control), ("target", qp.qubit_target)):
-            missing = [op for op in PHASE_FOLDED_XY_OPERATIONS if op not in qubit.xy.operations]
-            if missing:
-                raise XYOperationsUnavailable(
-                    f"Qubit pair {pair_label} {role} xy is missing calibrated operations {missing}; "
-                    f"phase-folded RB needs all of {list(PHASE_FOLDED_XY_OPERATIONS)} on both qubits."
-                )
-
-
 def play_phase_folded_gate(gate: QuaVariable, qubit_pair, cz_operation: str = "cz_unipolar"):
     """Play one phase-folded layer (opcodes 0-49) with no readout, reset or explicit align.
 
@@ -381,11 +283,11 @@ def readout_save_and_reset(
 ):
     """Science readout, save, reset, and frame cleanup for one circuit repetition.
 
-    Aligns all participating resources after the last coherent pulse (XY-only
-    align is not enough when CZ flux / spectators may still be active). Empty
-    circuits still call this helper once. With ``measure_leakage`` each qubit is
-    read as g/e/f and the saved state is ``3 * control + target`` (0-8) instead of
-    the g/e ``2 * control + target`` (0-3).
+    Aligns all participating resources after the last coherent pulse (XY-only align is not enough when CZ flux /
+    spectators may still be active). Empty circuits still call this helper once. With ``measure_leakage`` each qubit is
+    read as g/e/f and the saved state is ``3 * control + target`` (0-8) instead of the g/e ``2 * control + target``
+    (0-3). Hardware frames are cleared here. The terminal quarter-turn Z frames of a lowered circuit are never played,
+    and they leave computational-basis outcomes unchanged.
     """
     align()
     for i, qp in qubit_pair.items():
@@ -412,7 +314,6 @@ def play_sequence(  # pylint: disable=too-many-arguments,too-many-positional-arg
     circuit_start,
     circuit_stop,
     qubit_pair: Quam.qubit_pair_type,
-    single_qubit_basis: SingleQubitBasis,
     state: QuaVariable,
     state_control: QuaVariable,
     state_target: QuaVariable,
@@ -422,15 +323,14 @@ def play_sequence(  # pylint: disable=too-many-arguments,too-many-positional-arg
     simulate: bool = False,
     measure_leakage: bool = False,
 ):
-    """Play one packed circuit's gates, then perform the circuit-boundary helper.
+    """Play one packed circuit's phase-folded layers, then perform the circuit-boundary helper.
 
-    ``circuit_start`` / ``circuit_stop`` are absolute indices of gate fields
-    (headers never enter the switch). When they are equal the gate loop is
-    skipped and readout still runs.
+    ``circuit_start`` / ``circuit_stop`` are absolute indices of gate fields (headers never enter the switch). When they
+    are equal the gate loop is skipped and readout still runs.
     """
     gate_index = declare(int)
     with for_(gate_index, circuit_start, gate_index < circuit_stop, gate_index + 1):
-        play_gate(sequence[gate_index], qubit_pair, single_qubit_basis, cz_operation)
+        play_phase_folded_gate(sequence[gate_index], qubit_pair, cz_operation)
     readout_save_and_reset(
         qubit_pair,
         state,
@@ -460,8 +360,8 @@ class QuaProgramHandler:  # pylint: disable=too-few-public-methods,too-many-inst
         Args:
             node: The qualibration node containing experiment parameters.
             num_pairs: Number of qubit pairs in the experiment.
-            circuits_as_ints: Gate-only circuits (opcodes 0–37), depth-major then
-                sequence within depth. Do not append a readout marker.
+            circuits_as_ints: Phase-folded circuits (opcodes 0-49), depth-major then sequence within depth. Readout is
+                not an opcode.
             machine: The QUAM machine configuration.
             qubit_pairs: List of qubit pairs to benchmark.
         """
@@ -473,12 +373,13 @@ class QuaProgramHandler:  # pylint: disable=too-few-public-methods,too-many-inst
         self.qubit_pairs = qubit_pairs
 
         preflight_cz_align_elements(qubit_pairs, self.node.parameters.operation)
+        preflight_xy_operations(qubit_pairs)
 
         circuit_depths = list(self.node.namespace["circuit_depths"])
         num_circuits_per_depth = self.node.parameters.num_circuits_per_depth
         max_chunk_ints = self.node.parameters.max_chunk_ints
 
-        self.circuits_as_ints = validate_circuit_list(
+        self.circuits_as_ints = validate_phase_folded_circuit_list(
             circuits_as_ints,
             circuit_depths=circuit_depths,
             num_circuits_per_depth=num_circuits_per_depth,
@@ -488,15 +389,14 @@ class QuaProgramHandler:  # pylint: disable=too-few-public-methods,too-many-inst
         self.declared_size = None
         self.chunks_per_depth = None
         if self.node.parameters.use_input_stream:
-            self.chunks_per_depth, self.declared_size = build_single_depth_chunks(
-                circuits_as_ints=self.circuits_as_ints,
-                circuit_depths=circuit_depths,
-                num_circuits_per_depth=num_circuits_per_depth,
-                max_chunk_ints=max_chunk_ints,
-                per_depth=memory_stats["per_depth"],
+            self.chunks_per_depth, self.declared_size = build_phase_folded_depth_chunks(
+                self.circuits_as_ints,
+                circuit_depths,
+                num_circuits_per_depth,
+                max_chunk_ints,
             )
         else:
-            self.packed_sequence = pack_circuits(self.circuits_as_ints, validate=False)
+            self.packed_sequence = pack_phase_folded_circuits(self.circuits_as_ints, validate=False)
             validate_without_inputstream_path(memory_stats, max_chunk_ints)
 
         if self.node.parameters.verbose_memory_log:
@@ -577,7 +477,6 @@ class QuaProgramHandler:  # pylint: disable=too-few-public-methods,too-many-inst
                                 circuit_start,
                                 circuit_stop,
                                 multiplexed_qubit_pairs,
-                                self.node.parameters.single_qubit_basis,
                                 state,
                                 state_control,
                                 state_target,
@@ -599,17 +498,15 @@ class QuaProgramHandler:  # pylint: disable=too-few-public-methods,too-many-inst
         return rb
 
     def _padded_chunks(self) -> list[list[int]]:
-        """Return the flat depth-major list of packed sub-chunks, each padded to
-        ``self.declared_size`` ints with :data:`INPUT_STREAM_PAD_VALUE`.
+        """Return the flat depth-major list of phase-folded sub-chunks, each padded to ``self.declared_size`` ints.
 
-        Pad words sit after the last parsed circuit and are never passed to
-        ``play_gate``. ``push_all_chunks`` pushes this list once per multiplex
-        batch (one host push per sub-chunk; shots replay each circuit on the OPX).
+        Pad words sit after the last parsed circuit and are never passed to the gate switch. ``push_all_chunks`` pushes
+        this list once per multiplex batch (one host push per sub-chunk; shots replay each circuit on the OPX).
         """
-        return flatten_padded_chunks(
+        return flatten_phase_folded_chunks(
             self.chunks_per_depth,
             self.declared_size,
-            pad_value=INPUT_STREAM_PAD_VALUE,
+            pad_value=PHASE_FOLDED_INPUT_STREAM_PAD_VALUE,
         )
 
     def push_all_chunks(self, job) -> None:
@@ -687,7 +584,6 @@ class QuaProgramHandler:  # pylint: disable=too-few-public-methods,too-many-inst
                             circuit_start,
                             circuit_stop,
                             multiplexed_qubit_pairs,
-                            self.node.parameters.single_qubit_basis,
                             state,
                             state_control,
                             state_target,

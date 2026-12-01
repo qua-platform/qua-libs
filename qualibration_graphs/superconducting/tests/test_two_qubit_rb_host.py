@@ -1,15 +1,13 @@
-"""Host-side tests for two-qubit RB packing, chunks, cache, and data identity.
+"""Host-side tests for two-qubit RB: packing, streams, cache and reference identity, lowering counts, and data identity.
 
-No CS_3. No customer support scripts. These checks cover circuit boundaries and
-the fetch/buffer/normalize contract after the gate-only executor change.
+No QUA compile here beyond the host preflight and the packed-array sizing. Encoding and traced switch checks live in
+``test_two_qubit_rb_encoding.py``; the XZ-to-XY fold itself is covered by ``test_two_qubit_rb_phase_folding.py``.
 """
 
 from __future__ import annotations
 
-import inspect
 import json
 import sys
-from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,77 +15,89 @@ import numpy as np
 import pytest
 import xarray as xr
 from qiskit import QuantumCircuit
-from qiskit.circuit.library import RZGate, RYGate, SXGate, XGate, YGate
-from qiskit.quantum_info import Operator
+from qiskit.circuit.library import RZGate
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import calibration_utils.two_qubit_rb.qua_utils as qua_utils  # noqa: E402
+import calibration_utils.two_qubit_rb.rb_utils as rb_utils  # noqa: E402
 from calibration_utils.two_qubit_rb import fit_utils  # noqa: E402
 from calibration_utils.two_qubit_rb.analysis import (  # noqa: E402
     RB_EXECUTION_FORMAT_VERSION,
+    carry_execution_format,
+    dataset_identity,
+    identity_fields,
     process_raw_dataset,
     stamp_execution_format,
 )
-from calibration_utils.two_qubit_rb.circuit_utils import (  # noqa: E402
-    circuit_to_layer_ints,
-    get_gate_name,
-    summarize_transpiled_depth,
+from calibration_utils.two_qubit_rb.fit_utils import (  # noqa: E402
+    REFERENCE_IDENTITY_SKIPPED_ISSUE,
+    fit_irb_pair,
+    require_standard_rb_compatible,
 )
-from calibration_utils.two_qubit_rb.fit_utils import REFERENCE_BASIS_SKIPPED_ISSUE, fit_irb_pair  # noqa: E402
 from calibration_utils.two_qubit_rb.packing import (  # noqa: E402
-    INPUT_STREAM_PAD_VALUE,
-    MIN_CHUNK_CAPACITY,
-    RB_ENCODING_VERSIONS,
-    READOUT_MARKER_OPCODE,
+    CURRENT_IDENTITY,
+    HISTORICAL_COMPILERS,
+    HISTORICAL_ENCODING_VERSIONS,
+    PHASE_FOLDED_PAD_VALUE,
+    RB_BASIS_GATES,
+    RB_COMPILER,
+    RB_ENCODING_VERSION,
     CircuitPackingError,
-    build_packed_depth_chunks,
+    build_phase_folded_depth_chunks,
     circuit_gate_ranges,
-    flatten_padded_chunks,
-    pack_circuits,
+    describe_identity,
+    flatten_phase_folded_chunks,
+    pack_phase_folded_circuits,
     packed_packet_words,
     pad_packet,
     science_readout_count,
-    unpack_circuits,
+    stamped_identity,
+    unpack_phase_folded_packet,
     validate_chunk_capacity,
-    validate_gate_opcode,
+    validate_phase_folded_opcode,
 )
 from calibration_utils.two_qubit_rb.parameters import (  # noqa: E402
     CANONICAL_ANALYSIS_DIMS,
     DECLARED_RAW_DIMS,
     STREAMED_RAW_DIMS,
+    NodeSpecificParameters,
     build_sweep_axes,
+    reject_obsolete_single_qubit_basis,
     rb_progress_total,
 )
 from calibration_utils.two_qubit_rb.rb_cache import (  # noqa: E402
-    RB_BASIS_GATES,
     cache_key,
-    legacy_cache_key,
+    historical_cache_key,
     save,
     try_load,
     try_load_legacy_statistics,
     try_load_statistics,
 )
-from calibration_utils.two_qubit_rb.rb_utils import StandardRB  # noqa: E402
-from calibration_utils.two_qubit_rb.qua_utils import play_gate, play_sequence  # noqa: E402
+from calibration_utils.two_qubit_rb.rb_utils import (  # noqa: E402
+    InterleavedRB,
+    StandardRB,
+    lower_transpiled_depth,
+)
 
-# Sanitized gate counts matching the support reproduction's circuit lengths
-# (readout markers stripped). Do not import the customer script.
-SUPPORT_LIKE_GATE_COUNTS = [0, 0, 113, 102, 195, 185, 300, 288, 391, 393]
+CZ = 49
+XY_OPERATIONS = ("x90", "y90", "-x90", "-y90", "x180", "y180")
+STATS = {"average_gates_per_clifford": 1.5, "avg_1q_per_clifford": 1.0, "avg_cz_per_clifford": 0.5}
+V5_REFERENCE = {
+    "StandardRB_alpha": 0.97,
+    "StandardRB": 0.977,
+    "StandardRB_encoding_version": RB_ENCODING_VERSION,
+    "StandardRB_compiler": RB_COMPILER,
+}
+SILENT = lambda message: None  # noqa: E731
 
 
 def _gates(n: int, *, seed: int = 0) -> list[int]:
-    return [((seed + i) % (READOUT_MARKER_OPCODE)) for i in range(n)]
+    return [((seed + i) % (CZ + 1)) for i in range(n)]
 
 
-def _circuits_from_counts(counts: list[int]) -> list[list[int]]:
-    return [_gates(n, seed=i) for i, n in enumerate(counts)]
-
-
-def _node(*, use_input_stream: bool, single_qubit_basis: str = "XY") -> SimpleNamespace:
-    return SimpleNamespace(
-        parameters=SimpleNamespace(use_input_stream=use_input_stream, single_qubit_basis=single_qubit_basis)
-    )
+def _node(*, use_input_stream: bool) -> SimpleNamespace:
+    return SimpleNamespace(parameters=SimpleNamespace(use_input_stream=use_input_stream))
 
 
 class _NamedPairs:
@@ -121,13 +131,7 @@ def _reshape_streamed(events: list[int], n_shots: int, n_depths: int, n_seq: int
     return arr.reshape(n_depths, n_seq, n_shots)
 
 
-def _simulate_declared(
-    n_pairs: int,
-    batch_size: int,
-    n_depths: int,
-    n_seq: int,
-    n_shots: int,
-) -> list[list[int]]:
+def _simulate_declared(n_pairs: int, batch_size: int, n_depths: int, n_seq: int, n_shots: int) -> list[list[int]]:
     streams = [[] for _ in range(n_pairs)]
     for batch in _pair_batches(n_pairs, batch_size):
         for shot in range(n_shots):
@@ -138,12 +142,7 @@ def _simulate_declared(
     return streams
 
 
-def _simulate_streamed(
-    n_pairs: int,
-    batch_size: int,
-    n_shots: int,
-    chunks_per_depth: list[list[list[int]]],
-) -> list[list[int]]:
+def _simulate_streamed(n_pairs: int, batch_size: int, n_shots: int, chunks_per_depth) -> list[list[int]]:
     """Host-side replica of multiplex → chunk → circuit → shot (shots replay a circuit)."""
     streams = [[] for _ in range(n_pairs)]
     flat_chunks: list[tuple[int, list[int]]] = []
@@ -159,22 +158,8 @@ def _simulate_streamed(
     return streams
 
 
-def _dataset_from_raw(
-    stacked: np.ndarray,
-    pair_names: list[str],
-    depths: list[int],
-    n_seq: int,
-    n_shots: int,
-    *,
-    use_input_stream: bool,
-) -> xr.Dataset:
-    axes = build_sweep_axes(
-        _NamedPairs(pair_names),
-        n_shots,
-        depths,
-        n_seq,
-        use_input_stream=use_input_stream,
-    )
+def _dataset_from_raw(stacked, pair_names, depths, n_seq, n_shots, *, use_input_stream: bool) -> xr.Dataset:
+    axes = build_sweep_axes(_NamedPairs(pair_names), n_shots, depths, n_seq, use_input_stream=use_input_stream)
     dim_order = list(axes)
     expected_dims = list(STREAMED_RAW_DIMS if use_input_stream else DECLARED_RAW_DIMS)
     assert dim_order == expected_dims
@@ -183,198 +168,157 @@ def _dataset_from_raw(
     return stamp_execution_format(ds, _node(use_input_stream=use_input_stream))
 
 
-# ------------------------------------------------------------------- round trip
+# ------------------------------------------------------------------- identity and stamps
 
 
-def test_pack_unpack_round_trip_empty_mixed_and_consecutive_empty():
-    circuits = [[], [36], [36, 14, 0], [], [], [1, 17, 36]]
-    packet = pack_circuits(circuits)
-    assert packet == [6, 0, 1, 36, 3, 36, 14, 0, 0, 0, 3, 1, 17, 36]
-    assert unpack_circuits(packet) == circuits
+def test_encoding_identity_is_v5_phase_folded_and_frozen():
+    assert RB_ENCODING_VERSION == 5
+    assert RB_COMPILER == "xz_phase_folded_xy"
+    assert CURRENT_IDENTITY == (5, "xz_phase_folded_xy")
+    assert RB_EXECUTION_FORMAT_VERSION == 3
+    assert RB_BASIS_GATES == ("cz", "rz", "sx", "x")
+    assert HISTORICAL_ENCODING_VERSIONS == {"XY": 3, "XZ": 4}
+    assert HISTORICAL_COMPILERS == {3: "analog_xy", 4: "virtual_z"}
+
+
+def test_stamp_records_the_identity_and_no_basis_switch():
+    stamped = stamp_execution_format(xr.Dataset(), _node(use_input_stream=False))
+    assert stamped.attrs["rb_encoding_version"] == 5
+    assert stamped.attrs["rb_compiler"] == "xz_phase_folded_xy"
+    assert stamped.attrs["rb_basis_gates"] == "cz,rz,sx,x"
+    assert "rb_single_qubit_basis" not in stamped.attrs
+    assert dataset_identity(stamped.attrs) == CURRENT_IDENTITY
+
+
+@pytest.mark.parametrize("use_input_stream", [False, True])
+def test_stamped_dataset_round_trips_through_scipy(tmp_path, use_input_stream):
+    ds = xr.Dataset({"fit_alpha": ("qubit_pair", [0.902])})
+    stamped = stamp_execution_format(ds, _node(use_input_stream=use_input_stream))
+    path = tmp_path / "ds_fit.nc"
+    stamped.to_netcdf(path, engine="scipy")
+    with xr.open_dataset(path, engine="scipy") as restored:
+        xr.testing.assert_identical(restored, stamped)
+        assert dataset_identity(restored.attrs) == CURRENT_IDENTITY
+
+
+def test_historical_records_map_to_their_own_identity():
+    assert dataset_identity({"rb_encoding_version": 3, "rb_single_qubit_basis": "XY"}) == (3, "analog_xy")
+    assert dataset_identity({"rb_encoding_version": 4, "rb_single_qubit_basis": "XZ"}) == (4, "virtual_z")
+    assert dataset_identity({"rb_encoding_version": 5, "rb_compiler": RB_COMPILER}) == CURRENT_IDENTITY
+    assert dataset_identity({"rb_execution_format_version": 2}) is None
+
+
+def test_stamped_identity_fails_closed_on_unknown_or_partial_stamps():
+    assert stamped_identity(None, None, None) is None
+    assert stamped_identity(None, None, "XZ") == (4, "virtual_z")
+    assert stamped_identity(5, None) is None
+    assert stamped_identity(6, "xz_phase_folded_xy") is None
+    assert stamped_identity(5, "xz_phase_folded_xy") == CURRENT_IDENTITY
+    assert describe_identity(None) == "an unstamped (legacy) encoding"
+    assert describe_identity(CURRENT_IDENTITY) == "encoding v5 (xz_phase_folded_xy)"
+
+
+def test_carry_keeps_a_historical_raw_identity_on_derived_data():
+    raw = xr.Dataset(attrs={"rb_execution_format_version": 2, "rb_encoding_version": 4, "rb_single_qubit_basis": "XZ"})
+    derived = carry_execution_format(raw, xr.Dataset({"fit_alpha": ("qubit_pair", [0.9])}))
+    assert dataset_identity(derived.attrs) == (4, "virtual_z")
+    assert derived.attrs["rb_execution_format_version"] == 2
+    assert "rb_compiler" not in derived.attrs
+
+
+def test_identity_fields_are_the_state_stamps():
+    assert identity_fields() == {"encoding_version": 5, "compiler": "xz_phase_folded_xy"}
+
+
+# ------------------------------------------------------------------- obsolete parameter
+
+
+@pytest.mark.parametrize("basis", ["XY", "XZ"])
+def test_explicit_single_qubit_basis_is_rejected_with_migration_guidance(basis):
+    with pytest.raises(ValueError, match="obsolete") as exc:
+        reject_obsolete_single_qubit_basis(SimpleNamespace(single_qubit_basis=basis))
+    message = str(exc.value)
+    assert repr(basis) in message
+    assert "preflight_xy_operations" in message and "play_phase_folded_gate" in message
+
+
+def test_unset_single_qubit_basis_is_accepted_and_historical_values_still_load():
+    reject_obsolete_single_qubit_basis(SimpleNamespace(single_qubit_basis=None))
+    assert NodeSpecificParameters().single_qubit_basis is None
+    assert NodeSpecificParameters(single_qubit_basis="XZ").single_qubit_basis == "XZ"
+
+
+# ------------------------------------------------------------------- phase-folded packing
+
+
+def test_round_trip_with_empty_consecutive_and_opcode_38_circuits():
+    circuits = [[], [CZ], [38, 0, 1], [], []]
+    packet = pack_phase_folded_circuits(circuits)
+    assert packet == [5, 0, 1, CZ, 3, 38, 0, 1, 0, 0]
+    assert unpack_phase_folded_packet(packet) == circuits
     assert science_readout_count(circuits) == len(circuits)
+    assert circuit_gate_ranges(packet) == [(2, 2), (3, 4), (5, 8), (9, 9), (10, 10)]
 
 
-def test_pack_example_from_encoding_docs():
-    circuits = [[], [36, 14, 0], []]
-    packet = pack_circuits(circuits)
-    assert packet == [3, 0, 3, 36, 14, 0, 0]
-    assert circuit_gate_ranges(packet) == [(2, 2), (3, 6), (7, 7)]
-    header_indices = {0, 1, 2, 6}
-    for start, stop in circuit_gate_ranges(packet):
-        assert header_indices.isdisjoint(range(start, stop))
-    assert packet[3:6] == [36, 14, 0]
+def test_opcode_bounds_are_enforced_and_bools_are_rejected():
+    assert validate_phase_folded_opcode(0) == 0
+    assert validate_phase_folded_opcode(49) == 49
+    for bad in (-1, 50, 3.0, True, "5"):
+        with pytest.raises(CircuitPackingError):
+            validate_phase_folded_opcode(bad)
 
 
-def test_length_header_may_equal_38_without_being_readout():
-    circuit = _gates(READOUT_MARKER_OPCODE, seed=7)
-    packet = pack_circuits([circuit])
-    assert packet[0] == 1
-    assert packet[1] == READOUT_MARKER_OPCODE
-    assert unpack_circuits(packet) == [circuit]
-
-
-# ------------------------------------------------------- support-like lengths
-
-
-def test_support_like_gate_counts_round_trip_and_science_readouts():
-    circuits = _circuits_from_counts(SUPPORT_LIKE_GATE_COUNTS)
-    depths = [0, 8]
-    n_per = 5
-    packet = pack_circuits(circuits)
-    restored = unpack_circuits(packet)
-    assert restored == circuits
-    assert [len(c) for c in restored] == SUPPORT_LIKE_GATE_COUNTS
-    assert restored[0] == [] and restored[1] == []
-    assert science_readout_count(circuits) == 10
-
-    chunks, declared = build_packed_depth_chunks(circuits, depths, n_per, max_chunk_ints=15000)
-    assert len(chunks) == 2
-    recovered = [circ for depth_chunks in chunks for packet in depth_chunks for circ in unpack_circuits(packet)]
-    assert recovered == circuits
-    assert science_readout_count(recovered) == 10
-    padded = flatten_padded_chunks(chunks, declared)
+def test_chunks_never_split_a_circuit_and_never_cross_depths():
+    circuits = [_gates(2, seed=0), _gates(2, seed=1), _gates(2, seed=2), _gates(1, seed=3)]
+    one_circuit = packed_packet_words(circuits[:1])
+    chunks, declared = build_phase_folded_depth_chunks(circuits, [0, 4], 2, max_chunk_ints=one_circuit)
+    assert [len(depth) for depth in chunks] == [2, 2]
+    assert [unpack_phase_folded_packet(p) for p in chunks[0]] == [[circuits[0]], [circuits[1]]]
+    assert [unpack_phase_folded_packet(p) for p in chunks[1]] == [[circuits[2]], [circuits[3]]]
+    padded = flatten_phase_folded_chunks(chunks, declared)
+    assert all(len(packet) == declared for packet in padded)
     for packet in padded:
-        unpacked = unpack_circuits(packet, allow_padding=True)
-        assert science_readout_count(unpacked) == packet[0]
         last_stop = circuit_gate_ranges(packet)[-1][1]
-        assert all(w == INPUT_STREAM_PAD_VALUE for w in packet[last_stop:])
+        assert all(word == PHASE_FOLDED_PAD_VALUE for word in packet[last_stop:])
 
 
-# ------------------------------------------------------------------- chunk edges
-
-
-def test_chunk_exact_fit_then_one_word_too_large_starts_new_chunk():
-    circuits = [_gates(2, seed=0), _gates(2, seed=1), _gates(2, seed=2)]
-    two_fit = packed_packet_words(circuits[:2])
-    three = packed_packet_words(circuits)
-    assert three == two_fit + 1 + len(circuits[2])
-    chunks, _ = build_packed_depth_chunks(circuits, [4], 3, max_chunk_ints=two_fit)
-    assert len(chunks) == 1
-    assert len(chunks[0]) == 2
-    assert unpack_circuits(chunks[0][0]) == circuits[:2]
-    assert unpack_circuits(chunks[0][1]) == [circuits[2]]
-    recovered = [c for packet in chunks[0] for c in unpack_circuits(packet)]
-    assert recovered == circuits
-    assert science_readout_count(recovered) == 3
-
-
-def test_several_unequal_chunks_within_depth_never_split_a_circuit():
-    circuits = [_gates(1, seed=0), _gates(8, seed=1), _gates(1, seed=2), _gates(8, seed=3)]
-    # Capacity fits one 8-gate circuit (1+1+8=10) plus maybe a 1-gate ( +2), not two 8-gates.
-    capacity = packed_packet_words([_gates(8), _gates(1)])
-    chunks, declared = build_packed_depth_chunks(circuits, [2], 4, max_chunk_ints=capacity)
-    sub = chunks[0]
-    assert len(sub) >= 2
-    sizes = [len(p) for p in sub]
-    assert len(set(sizes)) >= 1
-    recovered = [c for p in sub for c in unpack_circuits(p)]
-    assert recovered == circuits
-    for packet in sub:
-        for circ in unpack_circuits(packet):
-            assert circ in circuits
-    padded = flatten_padded_chunks(chunks, declared)
-    for packet in padded:
-        ranges = circuit_gate_ranges(packet)
-        last_stop = ranges[-1][1]
-        pad_words = packet[last_stop:]
-        assert all(w == INPUT_STREAM_PAD_VALUE for w in pad_words)
-        unpack_circuits(packet, allow_padding=True)
-
-
-def test_all_empty_chunk_and_consecutive_empty_circuits():
-    circuits = [[], [], []]
-    chunks, declared = build_packed_depth_chunks(circuits, [0], 3, max_chunk_ints=MIN_CHUNK_CAPACITY)
-    assert all(unpack_circuits(p) == [[]] for depth in chunks for p in depth)
-    recovered = [c for depth in chunks for p in depth for c in unpack_circuits(p)]
-    assert recovered == circuits
-    assert science_readout_count(recovered) == 3
-    padded = flatten_padded_chunks(chunks, declared)
-    for packet in padded:
-        unpack_circuits(packet, allow_padding=True)
-        assert packet[0] == 1
-        assert packet[1] == 0
-
-
-def test_chunks_do_not_cross_depth_boundaries():
-    a = [_gates(3, seed=0), _gates(3, seed=1)]
-    b = [_gates(4, seed=2), _gates(4, seed=3)]
-    circuits = a + b
-    capacity = packed_packet_words([_gates(4)])
-    chunks, _ = build_packed_depth_chunks(circuits, [1, 2], 2, max_chunk_ints=capacity)
-    assert unpack_circuits(chunks[0][0]) == [a[0]]
-    assert unpack_circuits(chunks[0][1]) == [a[1]]
-    assert unpack_circuits(chunks[1][0]) == [b[0]]
-    assert unpack_circuits(chunks[1][1]) == [b[1]]
-
-
-def test_oversized_circuit_names_depth_sequence_and_capacity():
+def test_oversized_circuit_names_depth_and_sequence_and_capacity():
     circuits = [_gates(5, seed=0), _gates(20, seed=1)]
     capacity = packed_packet_words([_gates(5)])
     with pytest.raises(CircuitPackingError, match="sequence_index=1") as exc:
-        build_packed_depth_chunks(circuits, [7], 2, max_chunk_ints=capacity)
-    msg = str(exc.value)
-    assert "depth=7" in msg
-    assert "required_words=" in msg
-    assert f"available_capacity={capacity}" in msg
-    assert "cannot split" in msg.lower() or "cannot split" in msg or "Streaming cannot split" in msg
-
-
-# -------------------------------------------------------------- validation
-
-
-def test_validate_rejects_opcode_38_as_a_gate():
-    with pytest.raises(CircuitPackingError, match="not a gate"):
-        validate_gate_opcode(READOUT_MARKER_OPCODE)
-    with pytest.raises(CircuitPackingError, match="not a gate"):
-        pack_circuits([[0, READOUT_MARKER_OPCODE]])
-
-
-def test_validate_rejects_negative_float_and_unknown_opcodes():
-    with pytest.raises(CircuitPackingError, match="outside"):
-        validate_gate_opcode(-1)
-    with pytest.raises(CircuitPackingError, match="integer"):
-        validate_gate_opcode(1.5)
-    with pytest.raises(CircuitPackingError, match="outside"):
-        pack_circuits([[99]])
-
-
-def test_validate_rejects_malformed_packet_and_tiny_capacity():
-    with pytest.raises(CircuitPackingError, match="overrun"):
-        unpack_circuits([1, 3, 0])
-    with pytest.raises(CircuitPackingError, match="unused word"):
-        unpack_circuits([1, 0, 7])
-    with pytest.raises(CircuitPackingError, match="expected pad_value"):
-        unpack_circuits([1, 0, 7], allow_padding=True)
+        build_phase_folded_depth_chunks(circuits, [7], 2, max_chunk_ints=capacity)
+    assert "depth=7" in str(exc.value) and f"available_capacity={capacity}" in str(exc.value)
     with pytest.raises(CircuitPackingError, match="cannot hold"):
         validate_chunk_capacity(1)
-    padded = pad_packet(pack_circuits([[36]]), 6)
-    assert padded[-3:] == [INPUT_STREAM_PAD_VALUE] * 3
-    assert unpack_circuits(padded, allow_padding=True) == [[36]]
-    start, stop = circuit_gate_ranges(padded)[0]
-    assert padded[start:stop] == [36]
+    assert pad_packet(pack_phase_folded_circuits([[CZ]]), 6)[-3:] == [PHASE_FOLDED_PAD_VALUE] * 3
 
 
-# -------------------------------------------------------------- data identity
+def test_support_like_gate_counts_round_trip_through_split_depth_chunks():
+    counts = [0, 0, 113, 102, 195, 185, 300, 288, 391, 393]
+    circuits = [_gates(n, seed=i) for i, n in enumerate(counts)]
+    chunks, declared = build_phase_folded_depth_chunks(circuits, [0, 8], 5, max_chunk_ints=15000)
+    recovered = [c for depth in chunks for packet in depth for c in unpack_phase_folded_packet(packet)]
+    assert recovered == circuits
+    assert [len(c) for c in recovered] == counts
+    assert science_readout_count(recovered) == 10
 
 
-def test_declared_and_streamed_synthetic_identity_two_chunks_partial_batch():
+# ------------------------------------------------------------------- declared versus streamed data identity
+
+
+def test_declared_and_streamed_data_round_trip_to_the_same_canonical_array():
     pair_names = ["q0-q1", "q2-q3", "q4-q5"]
-    n_pairs = 3
-    batch_size = 2
+    n_pairs, batch_size = 3, 2
     assert _pair_batches(n_pairs, batch_size)[-1] == [2]
+    depths, n_seq, n_shots = [0, 4], 3, 2
 
-    depths = [0, 4]
-    n_seq = 3
-    n_shots = 2
-    # Force two chunks in each depth: first two circuits fit, third does not.
     per_depth_circuits = [_gates(2, seed=d * 10 + s) for d in depths for s in range(n_seq)]
     two_fit = packed_packet_words(per_depth_circuits[:2])
-    chunks, declared = build_packed_depth_chunks(per_depth_circuits, depths, n_seq, max_chunk_ints=two_fit)
+    chunks, declared = build_phase_folded_depth_chunks(per_depth_circuits, depths, n_seq, max_chunk_ints=two_fit)
     assert len(chunks[0]) == 2
     seq_chunks = []
     for depth_packets in chunks:
-        seq_at = 0
-        depth_seq = []
+        seq_at, depth_seq = 0, []
         for packet in depth_packets:
             n_here = packet[0]
             depth_seq.append(list(range(seq_at, seq_at + n_here)))
@@ -383,16 +327,12 @@ def test_declared_and_streamed_synthetic_identity_two_chunks_partial_batch():
         seq_chunks.append(depth_seq)
     assert seq_chunks[0] == [[0, 1], [2]]
 
-    padded = flatten_padded_chunks(chunks, declared)
-    n_batches = len(_pair_batches(n_pairs, batch_size))
-    host_pushes = n_batches * len(padded)
-    assert host_pushes == 2 * len(padded)
+    padded = flatten_phase_folded_chunks(chunks, declared)
     for packet in padded:
-        unpack_circuits(packet, allow_padding=True)
+        unpack_phase_folded_packet(packet, allow_padding=True)
 
     streamed_events = _simulate_streamed(n_pairs, batch_size, n_shots, seq_chunks)
     declared_events = _simulate_declared(n_pairs, batch_size, len(depths), n_seq, n_shots)
-
     streamed_stack = np.stack([_reshape_streamed(ev, n_shots, len(depths), n_seq) for ev in streamed_events])
     declared_stack = np.stack([_reshape_declared(ev, n_shots, len(depths), n_seq) for ev in declared_events])
 
@@ -401,7 +341,7 @@ def test_declared_and_streamed_synthetic_identity_two_chunks_partial_batch():
     assert tuple(ds_stream["state"].dims) == STREAMED_RAW_DIMS
     assert tuple(ds_decl["state"].dims) == DECLARED_RAW_DIMS
     assert ds_stream.attrs["rb_execution_format_version"] == RB_EXECUTION_FORMAT_VERSION
-    assert ds_stream.attrs["rb_encoding_version"] == RB_ENCODING_VERSIONS["XY"]
+    assert ds_stream.attrs["rb_encoding_version"] == RB_ENCODING_VERSION
     assert ds_stream.attrs["rb_raw_acquisition_order"] == ",".join(STREAMED_RAW_DIMS)
     assert ds_decl.attrs["rb_raw_acquisition_order"] == ",".join(DECLARED_RAW_DIMS)
 
@@ -415,378 +355,238 @@ def test_declared_and_streamed_synthetic_identity_two_chunks_partial_batch():
         for d_i, depth in enumerate(depths):
             for seq in range(n_seq):
                 for shot in range(n_shots):
-                    expected = _event(p, d_i, seq, shot)
                     got = int(
                         proc_s["state"].sel(qubit_pair=name, circuit_depth=depth, sequence=seq, shots=shot).item()
                     )
-                    assert got == expected
+                    assert got == _event(p, d_i, seq, shot)
 
     assert rb_progress_total(n_shots, n_seq, len(depths), use_input_stream=True) == n_shots * n_seq * len(depths)
     assert rb_progress_total(n_shots, n_seq, len(depths), use_input_stream=False) == n_shots
 
 
-# ---------------------------------------------------------------------- cache
+# ------------------------------------------------------------------- cache identity
 
 
-def test_cache_v2_hit_old_format_miss_and_statistics_only(tmp_path: Path):
-    seed, depths, n_per = 0, [0, 4], 2
-    circuits = [[], [36, 14, 0], [1], [17, 36]]
-    stats = {
-        "average_gates_per_clifford": 1.5,
-        "avg_1q_per_clifford": 1.0,
-        "avg_cz_per_clifford": 0.5,
-    }
-    key_v2 = cache_key(seed, depths, n_per, single_qubit_basis="XY")
-    save(tmp_path, key_v2, {"circuits_as_ints": circuits, **stats}, single_qubit_basis="XY")
-    loaded = try_load(tmp_path, key_v2, single_qubit_basis="XY")
+def test_cache_key_is_bound_to_the_current_identity():
+    key = cache_key(0, [0, 4], 2)
+    assert key != historical_cache_key(0, [0, 4], 2, single_qubit_basis="XY")
+    assert key != historical_cache_key(0, [0, 4], 2, single_qubit_basis="XZ")
+    assert cache_key(0, [4, 0], 2) == key
+    assert cache_key(0, [0, 4], 2, target_gate="cz") != key
+    assert cache_key(1, [0, 4], 2) != key
+
+
+def test_try_load_hits_only_the_current_identity(tmp_path):
+    key = cache_key(0, [0, 4], 2)
+    save(tmp_path, key, {"circuits_as_ints": [[], [CZ, 7]], **STATS})
+    loaded = try_load(tmp_path, key)
     assert loaded is not None
-    assert loaded["encoding_version"] == RB_ENCODING_VERSIONS["XY"]
-    assert loaded["circuits_as_ints"] == circuits
-    # Repack after load with a different capacity (cache stores lists, not packets).
-    chunks_a, _ = build_packed_depth_chunks(loaded["circuits_as_ints"], depths, n_per, 50)
-    chunks_b, _ = build_packed_depth_chunks(loaded["circuits_as_ints"], depths, n_per, 8)
-    recovered_a = [c for d in chunks_a for p in d for c in unpack_circuits(p)]
-    recovered_b = [c for d in chunks_b for p in d for c in unpack_circuits(p)]
-    assert recovered_a == recovered_b == circuits
+    assert loaded["circuits_as_ints"] == [[], [CZ, 7]]
+    assert loaded["encoding_version"] == 5 and loaded["compiler"] == RB_COMPILER
 
-    legacy_key = legacy_cache_key(seed, depths, n_per)
-    assert legacy_key != key_v2
-    legacy_payload = {
-        "circuits_as_ints": [c + [READOUT_MARKER_OPCODE] for c in circuits],
-        **stats,
+    misses = {
+        "unstamped": {"circuits_as_ints": [[7]]},
+        "v4 XZ": {"encoding_version": 4, "single_qubit_basis": "XZ", "circuits_as_ints": [[7]]},
+        "v3 XY": {"encoding_version": 3, "single_qubit_basis": "XY", "circuits_as_ints": [[7]]},
+        "other compiler": {"encoding_version": 5, "compiler": "xy_analog", "circuits_as_ints": [[7]]},
+        "bool version": {"encoding_version": True, "compiler": RB_COMPILER, "circuits_as_ints": [[7]]},
+        "opcode outside alphabet": {
+            "encoding_version": 5,
+            "compiler": RB_COMPILER,
+            "circuits_as_ints": [[50]],
+        },
     }
-    (tmp_path / f"{legacy_key}.json").write_text(json.dumps(legacy_payload), encoding="utf-8")
-    assert try_load(tmp_path, legacy_key, single_qubit_basis="XY") is None
-    assert (tmp_path / f"{legacy_key}.json").exists()
+    for name, payload in misses.items():
+        (tmp_path / f"{key}.json").write_text(json.dumps(payload), encoding="utf-8")
+        assert try_load(tmp_path, key) is None, name
+    (tmp_path / f"{key}.json").write_text("{not-json", encoding="utf-8")
+    assert try_load(tmp_path, key) is None
+
+
+def test_save_stamps_the_identity_and_rejects_opcodes_outside_the_alphabet(tmp_path):
+    key = cache_key(0, [0], 1)
+    save(tmp_path, key, {"circuits_as_ints": [[CZ]]})
+    payload = json.loads((tmp_path / f"{key}.json").read_text(encoding="utf-8"))
+    assert payload["encoding_version"] == 5 and payload["compiler"] == "xz_phase_folded_xy"
+    with pytest.raises(CircuitPackingError):
+        save(tmp_path, cache_key(1, [0], 1), {"circuits_as_ints": [[50]]})
+
+
+def test_statistics_are_identity_bound_and_legacy_statistics_never_carry_opcodes(tmp_path):
+    seed, depths, n_per = 0, [0, 4], 2
+    key = cache_key(seed, depths, n_per)
+    save(tmp_path, key, {"circuits_as_ints": [[CZ]], **STATS})
+    stats = try_load_statistics(tmp_path, key)
+    assert stats["average_gates_per_clifford"] == 1.5
+    assert "circuits_as_ints" not in stats
+
+    historical = historical_cache_key(seed, depths, n_per, single_qubit_basis="XZ")
+    legacy_payload = {"encoding_version": 4, "single_qubit_basis": "XZ", "circuits_as_ints": [[1, 36]], **STATS}
+    (tmp_path / f"{historical}.json").write_text(json.dumps(legacy_payload), encoding="utf-8")
+    assert try_load_statistics(tmp_path, historical) is None
+    legacy = try_load_legacy_statistics(tmp_path, seed, depths, n_per, single_qubit_basis="XZ")
+    assert legacy["avg_cz_per_clifford"] == 0.5
+    assert "circuits_as_ints" not in legacy
     assert try_load_legacy_statistics(tmp_path, seed, depths, n_per, single_qubit_basis="XY") is None
-
-    stamped_legacy = {**legacy_payload, "single_qubit_basis": "XY"}
-    (tmp_path / f"{legacy_key}.json").write_text(json.dumps(stamped_legacy), encoding="utf-8")
-    legacy_stats = try_load_legacy_statistics(tmp_path, seed, depths, n_per, single_qubit_basis="XY")
-    assert legacy_stats is not None
-    assert "circuits_as_ints" not in legacy_stats
-    assert legacy_stats["average_gates_per_clifford"] == 1.5
-    assert try_load_legacy_statistics(tmp_path, seed, depths, n_per, single_qubit_basis="XZ") is None
-    assert try_load_statistics(tmp_path, key_v2)["avg_cz_per_clifford"] == 0.5
-
-    bad_key = cache_key(1, depths, n_per, single_qubit_basis="XY")
-    (tmp_path / f"{bad_key}.json").write_text(
-        json.dumps({"encoding_version": RB_ENCODING_VERSIONS["XY"], "circuits_as_ints": [[READOUT_MARKER_OPCODE]]}),
-        encoding="utf-8",
-    )
-    assert try_load(tmp_path, bad_key, single_qubit_basis="XY") is None
-    (tmp_path / f"{bad_key}.json").write_text("{not-json", encoding="utf-8")
-    assert try_load(tmp_path, bad_key, single_qubit_basis="XY") is None
+    assert try_load(tmp_path, historical) is None
 
 
-# ------------------------------------------------ analog XY encoding (task-m)
+# ------------------------------------------------------------------- lowering and emitted physical counts
 
 
-_ALLOWED_TRANSPILE_OPS = frozenset({"sx", "x", "ry", "y", "cz", "barrier"})
-_SLOT_GATES = {
-    "XY": (SXGate(), XGate(), RYGate(np.pi / 2), YGate(), RYGate(3.0 * np.pi / 2), None),
-    "XZ": (SXGate(), XGate(), RZGate(np.pi / 2), RZGate(np.pi), RZGate(3.0 * np.pi / 2), None),
-}
+def test_lowered_depth_counts_emitted_pulses_and_czs_not_transpiled_gates():
+    qc = QuantumCircuit(2)
+    qc.sx(0)
+    qc.barrier()
+    qc.cz(0, 1)
+    qc.barrier()
+    qc.x(1)
+    qc.barrier()
+    log: list[str] = []
+    lowered, summary = lower_transpiled_depth(1, [qc], log_callable=log.append)
+    assert lowered == [[7, CZ, 5]]
+    assert summary["total_cliffords"] == 3
+    assert summary["n_total_transpiled_gates"] == 3
+    assert summary["n_total_transpiled_physical_gates"] == 3
+    assert summary["total_1q_gates"] == 2 and summary["total_cz_gates"] == 1
+    assert summary["avg_physical_gates_per_clifford"] == pytest.approx(1.0)
+    assert len(log) == 1 and "depth=1" in log[0]
 
 
-def _apply_opcode(qc: QuantumCircuit, opcode: int, basis: str) -> None:
-    """Replay one encoded layer in *basis* (idle slot 5 is a no-op); CZ is 36, idle_2q is 37."""
-    if opcode == 36:
-        qc.cz(0, 1)
-        return
-    if opcode == 37:
-        return
-    if not 0 <= opcode <= 35:
-        raise AssertionError(f"unexpected opcode {opcode}")
-    g_c, g_t = divmod(opcode, 6)
-    for qubit, slot in ((0, g_c), (1, g_t)):
-        gate = _SLOT_GATES[basis][slot]
-        if gate is not None:
-            qc.append(gate, [qubit])
+def test_virtual_frame_change_is_logical_but_not_a_physical_gate():
+    qc = QuantumCircuit(2)
+    qc.append(RZGate(np.pi / 2), [0])
+    qc.barrier()
+    lowered, summary = lower_transpiled_depth(1, [qc], log_callable=SILENT)
+    assert lowered == [[]]
+    assert summary["n_total_transpiled_gates"] == 1
+    assert summary["n_total_transpiled_physical_gates"] == 0
+    assert summary["total_cliffords"] == 1
 
 
-def test_get_gate_name_and_layer_ints_reject_rz_in_xy():
-    with pytest.raises(ValueError, match="rz is not in the analog-XY"):
-        get_gate_name(RZGate(np.pi / 2), "XY")
-    with pytest.raises(ValueError, match="rz is not in the analog-XY"):
-        get_gate_name(SimpleNamespace(name="rz", params=[np.pi]), "XY")
-
-    assert get_gate_name(SXGate(), "XY") == "sx"
-    assert get_gate_name(XGate(), "XY") == "x"
-    assert get_gate_name(YGate(), "XY") == "y"
-    assert get_gate_name(RYGate(np.pi / 2), "XY") == "ry(pi/2)"
-    assert get_gate_name(RYGate(np.pi), "XY") == "y"
-    assert get_gate_name(RYGate(-np.pi), "XY") == "y"
-    assert get_gate_name(RYGate(3.0 * np.pi / 2), "XY") == "ry(3pi/2)"
-    assert get_gate_name(RYGate(-np.pi / 2), "XY") == "ry(3pi/2)"
-    with pytest.raises(ValueError, match="Unsupported angle"):
-        get_gate_name(RYGate(0.3), "XY")
-
-    rz_circuit = QuantumCircuit(2)
-    rz_circuit.rz(np.pi / 2, 0)
-    rz_circuit.sx(1)
-    with pytest.raises(ValueError, match="rz is not in the analog-XY"):
-        circuit_to_layer_ints(rz_circuit, "XY")
-
-    mixed = QuantumCircuit(2)
-    mixed.sx(0)
-    mixed.ry(np.pi / 2, 1)
-    assert circuit_to_layer_ints(mixed, "XY") == [2]
+def test_lowered_counts_match_the_emitted_opcodes_on_seeded_rb():
+    rb = StandardRB([2, 4], 3, seed=11, show_progress=False)
+    for depth in (2, 4):
+        circuits = rb.transpiled_circuits[depth]
+        lowered, summary = lower_transpiled_depth(depth, circuits, log_callable=SILENT)
+        pulses = sum((op // 7 != 0) + (op % 7 != 0) for ops in lowered for op in ops if op != CZ)
+        czs = sum(op == CZ for ops in lowered for op in ops)
+        assert summary["n_total_transpiled_physical_gates"] == pulses + czs
+        assert summary["total_1q_gates"] == pulses and summary["total_cz_gates"] == czs
+        assert czs == sum(qc.count_ops().get("cz", 0) for qc in circuits)
+        assert summary["total_cliffords"] == sum(qc.count_ops().get("barrier", 0) for qc in circuits)
 
 
-def test_rz_is_accepted_in_xz_and_rejected_in_xy():
-    assert get_gate_name(RZGate(np.pi / 2), "XZ") == "rz(pi/2)"
-    assert get_gate_name(RZGate(-np.pi), "XZ") == "rz(pi)"
-    assert get_gate_name(RZGate(-np.pi / 2), "XZ") == "rz(3pi/2)"
-    with pytest.raises(ValueError, match="Unsupported angle"):
-        get_gate_name(RZGate(0.3), "XZ")
-    with pytest.raises(ValueError, match="not in the XZ RB basis"):
-        get_gate_name(YGate(), "XZ")
-    with pytest.raises(ValueError, match="not in the XZ RB basis"):
-        get_gate_name(RYGate(np.pi / 2), "XZ")
-
-    xz_circuit = QuantumCircuit(2)
-    xz_circuit.rz(np.pi / 2, 0)
-    xz_circuit.sx(1)
-    assert circuit_to_layer_ints(xz_circuit, "XZ") == [2 * 6 + 0]
-    with pytest.raises(ValueError, match="rz is not in the analog-XY"):
-        circuit_to_layer_ints(xz_circuit, "XY")
+def test_depth_zero_lowers_to_empty_circuits_with_no_physical_gates():
+    rb = StandardRB([0], 3, seed=596, show_progress=False)
+    lowered, summary = lower_transpiled_depth(0, rb.transpiled_circuits[0], log_callable=SILENT)
+    assert lowered == [[], [], []]
+    assert summary["n_total_transpiled_physical_gates"] == 0
 
 
-def test_seed_stable_transpile_contains_only_analog_xy_ops():
-    depths = [1, 2, 4]
-    n_per = 3
-    seed = 7
-    xy_gates = ["cz", "sx", "x", "ry", "y"]
-    assert StandardRB(depths, n_per, seed=seed, show_progress=False).basis_gates == ["cz", "rz", "sx", "x"]
-    first = StandardRB(depths, n_per, seed=seed, basis_gates=xy_gates, show_progress=False)
-    second = StandardRB(depths, n_per, seed=seed, basis_gates=xy_gates, show_progress=False)
-    assert first.basis_gates == xy_gates
-
-    for depth in depths:
-        assert len(first.transpiled_circuits[depth]) == n_per
-        for qc_a, qc_b in zip(first.transpiled_circuits[depth], second.transpiled_circuits[depth]):
-            names = {instr.operation.name for instr in qc_a}
-            assert names <= _ALLOWED_TRANSPILE_OPS
-            assert "rz" not in names
-            encoded_a = circuit_to_layer_ints(qc_a, "XY")
-            encoded_b = circuit_to_layer_ints(qc_b, "XY")
-            assert encoded_a == encoded_b
-            assert all(0 <= op <= 37 for op in encoded_a)
-            assert 38 not in encoded_a
+def test_seeded_lowering_is_deterministic():
+    first = StandardRB([1, 3], 2, seed=7, show_progress=False)
+    second = StandardRB([1, 3], 2, seed=7, show_progress=False)
+    for depth in (1, 3):
+        a, _ = lower_transpiled_depth(depth, first.transpiled_circuits[depth], log_callable=SILENT)
+        b, _ = lower_transpiled_depth(depth, second.transpiled_circuits[depth], log_callable=SILENT)
+        assert a == b
 
 
-@pytest.mark.parametrize("basis", ["XY", "XZ"])
-def test_encoding_round_trip_recovers_identity_up_to_phase_per_basis(basis):
-    depths = [0, 1, 3]
-    rb = StandardRB(depths, 2, basis_gates=list(RB_BASIS_GATES[basis]), seed=11, show_progress=False)
-    identity = Operator(np.eye(4, dtype=complex))
-    for depth in depths:
-        for qc in rb.transpiled_circuits[depth]:
-            names = {instr.operation.name for instr in qc}
-            assert names <= set(RB_BASIS_GATES[basis]) | {"barrier"}
-            replay = QuantumCircuit(2)
-            for opcode in circuit_to_layer_ints(qc, basis):
-                _apply_opcode(replay, opcode, basis)
-            assert Operator(replay).equiv(identity)
+def test_generators_transpile_only_to_the_production_gate_set():
+    rb = StandardRB([1, 3], 2, seed=5, show_progress=False)
+    irb = InterleavedRB("cz", [1, 3], 2, seed=5, show_progress=False)
+    assert rb.basis_gates == ["cz", "rz", "sx", "x"]
+    for circuits in list(rb.transpiled_circuits.values()) + list(irb.transpiled_circuits.values()):
+        for qc in circuits:
+            assert {instruction.operation.name for instruction in qc.data} <= {"cz", "rz", "sx", "x", "barrier"}
+    for depth in (1, 3):
+        assert all(
+            CZ in ops for ops in lower_transpiled_depth(depth, irb.transpiled_circuits[depth], log_callable=SILENT)[0]
+        )
 
 
-def test_cache_v2_payload_is_acquisition_miss_and_stats_survive(tmp_path: Path):
-    seed, depths, n_per = 0, [0, 4], 2
-    circuits = [[], [36, 14, 0], [1], [17, 36]]
-    stats = {"average_gates_per_clifford": 1.5, "avg_1q_per_clifford": 1.0, "avg_cz_per_clifford": 0.5}
-
-    key_xy = cache_key(seed, depths, n_per, single_qubit_basis="XY")
-    assert "ry" in RB_BASIS_GATES["XY"] and "rz" not in RB_BASIS_GATES["XY"]
-
-    v2_payload = {"encoding_version": 2, "circuits_as_ints": circuits, **stats}
-    (tmp_path / f"{key_xy}.json").write_text(json.dumps(v2_payload), encoding="utf-8")
-    assert try_load(tmp_path, key_xy, single_qubit_basis="XY") is None
-    v2_stats = try_load_statistics(tmp_path, key_xy)
-    assert v2_stats is not None
-    assert "circuits_as_ints" not in v2_stats
-    assert v2_stats["average_gates_per_clifford"] == 1.5
-
-    save(tmp_path, key_xy, {"circuits_as_ints": circuits, **stats}, single_qubit_basis="XY")
-    loaded = try_load(tmp_path, key_xy, single_qubit_basis="XY")
-    assert loaded is not None
-    assert loaded["encoding_version"] == RB_ENCODING_VERSIONS["XY"] == 3
-    assert loaded["circuits_as_ints"] == circuits
+def test_the_basis_is_not_a_constructor_argument_and_idle_2q_is_not_lowered():
+    with pytest.raises(TypeError):
+        StandardRB([1], 1, basis_gates=["cz"], show_progress=False)
+    with pytest.raises(ValueError, match="phase-folded"):
+        InterleavedRB("idle_2q", [1], 1, show_progress=False)
 
 
-def test_cache_keys_and_payloads_split_by_basis(tmp_path: Path):
-    seed, depths, n_per = 0, [0, 4], 2
-    key_xy = cache_key(seed, depths, n_per, single_qubit_basis="XY")
-    key_xz = cache_key(seed, depths, n_per, single_qubit_basis="XZ")
-    assert key_xz != key_xy
-    assert cache_key(seed, depths, n_per, single_qubit_basis="XZ", target_gate="cz") != key_xz
-    assert RB_ENCODING_VERSIONS == {"XY": 3, "XZ": 4}
-
-    circuits = [[], [12, 0]]
-    save(tmp_path, key_xz, {"circuits_as_ints": circuits}, single_qubit_basis="XZ")
-    loaded = try_load(tmp_path, key_xz, single_qubit_basis="XZ")
-    assert loaded is not None
-    assert loaded["single_qubit_basis"] == "XZ"
-    assert loaded["encoding_version"] == 4
-    assert loaded["circuits_as_ints"] == circuits
-    assert try_load(tmp_path, key_xz, single_qubit_basis="XY") is None
-
-    xz_payload_text = (tmp_path / f"{key_xz}.json").read_text(encoding="utf-8")
-    (tmp_path / f"{key_xy}.json").write_text(xz_payload_text, encoding="utf-8")
-    assert try_load(tmp_path, key_xy, single_qubit_basis="XY") is None
-
-    unstamped = {"encoding_version": RB_ENCODING_VERSIONS["XY"], "circuits_as_ints": circuits}
-    (tmp_path / f"{key_xy}.json").write_text(json.dumps(unstamped), encoding="utf-8")
-    assert try_load(tmp_path, key_xy, single_qubit_basis="XY") is None
+def test_no_global_qiskit_equivalence_is_registered():
+    assert not hasattr(rb_utils, "_register_analog_xy_equivalences")
+    assert not hasattr(rb_utils, "sel")
 
 
-# --------------------------------------- CZ XY occupy (task-r)
-
-
-class _Trace:
-    """Records each play / frame / wait / apply call with the switch case that issued it."""
-
-    def __init__(self):
-        self.case = None
-        self.calls: list[tuple] = []
-
-    def case_(self, value):
-        trace = self
-
-        class _Case:
-            def __enter__(self):
-                trace.case = value
-
-            def __exit__(self, *exc):
-                trace.case = None
-                return False
-
-        return _Case()
-
-    def ops(self, case) -> list[tuple]:
-        return [call[1:] for call in self.calls if call[0] == case]
-
-
-class _Element:
-    def __init__(self, name: str, trace: _Trace):
-        self.name, self.trace = name, trace
-
-    def play(self, pulse):
-        self.trace.calls.append((self.trace.case, self.name, "play", pulse))
-
-    def frame_rotation(self, angle):
-        self.trace.calls.append((self.trace.case, self.name, "frame_rotation", angle))
-
-    def wait(self, duration):
-        self.trace.calls.append((self.trace.case, self.name, "wait", duration))
+# ------------------------------------------------------------------- QUA dispatch and preflight
 
 
 class _CZMacro:
-    def __init__(self, trace: _Trace):
-        self.trace = trace
-
     def apply(self, align_elements=True):
-        self.trace.calls.append((self.trace.case, "cz", "apply", align_elements))
+        return None
 
 
-def _qubit(name: str, trace: _Trace) -> SimpleNamespace:
-    return SimpleNamespace(xy=_Element(f"{name}.xy", trace), wait=_Element(name, trace).wait)
-
-
-@pytest.fixture
-def traced_pair(monkeypatch):
-    trace = _Trace()
-    monkeypatch.setattr(qua_utils, "switch_", lambda gate, unsafe: nullcontext())
-    monkeypatch.setattr(qua_utils, "case_", trace.case_)
-    pair = SimpleNamespace(
-        qubit_control=_qubit("qA2", trace),
-        qubit_target=_qubit("qA1", trace),
-        macros={"cz_unipolar": _CZMacro(trace)},
-    )
-    return trace, {"qA2-qA1": pair}
-
-
-@pytest.mark.parametrize("basis", ["XY", "XZ"])
-def test_cz_case_plays_no_xy_pulse_and_occupies_both_xy(traced_pair, basis):
-    trace, pairs = traced_pair
-    qua_utils.play_gate(None, pairs, basis)
-    assert sorted(trace.ops(36), key=str) == sorted(
-        [("cz", "apply", False), ("qA2.xy", "wait", 4), ("qA1.xy", "wait", 4)], key=str
+def _xy_pair(missing_on_target=()):
+    control_ops = {op: object() for op in XY_OPERATIONS}
+    target_ops = {op: object() for op in XY_OPERATIONS if op not in missing_on_target}
+    return SimpleNamespace(
+        name="qA2-qA1",
+        qubit_control=SimpleNamespace(name="qA2", xy=SimpleNamespace(name="qA2.xy", operations=control_ops)),
+        qubit_target=SimpleNamespace(name="qA1", xy=SimpleNamespace(name="qA1.xy", operations=target_ops)),
+        macros={"cz_unipolar": _CZMacro()},
     )
 
 
-@pytest.mark.parametrize("basis", ["XY", "XZ"])
-def test_idle_cases_wait_on_elements_without_xy_ops(traced_pair, basis):
-    trace, pairs = traced_pair
-    qua_utils.play_gate(None, pairs, basis)
-    for case in (35, 37):
-        assert trace.ops(case) == [("qA2", "wait", 4), ("qA1", "wait", 4)]
+def _handler_node(*, use_input_stream: bool = False, max_chunk_ints: int = 15000) -> SimpleNamespace:
+    return SimpleNamespace(
+        parameters=SimpleNamespace(
+            operation="cz_unipolar",
+            num_circuits_per_depth=2,
+            max_chunk_ints=max_chunk_ints,
+            use_input_stream=use_input_stream,
+            verbose_memory_log=False,
+            reset_type="active",
+            simulate=True,
+            measure_leakage=False,
+            num_shots=2,
+        ),
+        namespace={"circuit_depths": [0, 4]},
+        log=SILENT,
+    )
 
 
-@pytest.mark.parametrize(
-    "opcode, basis, expected",
-    [
-        (2, "XY", [("qA2.xy", "play", "x90"), ("qA1.xy", "play", "y90")]),
-        (2, "XZ", [("qA2.xy", "play", "x90"), ("qA1.xy", "frame_rotation", np.pi / 2)]),
-        (4, "XY", [("qA2.xy", "play", "x90"), ("qA1.xy", "play", "-y90")]),
-        (4, "XZ", [("qA2.xy", "play", "x90"), ("qA1.xy", "frame_rotation", 3 * np.pi / 2)]),
-        (17, "XY", [("qA2.xy", "play", "y90")]),
-        (17, "XZ", [("qA2.xy", "frame_rotation", np.pi / 2)]),
-        (30, "XZ", [("qA1.xy", "play", "x90")]),
-    ],
-)
-def test_single_qubit_slots_follow_basis(traced_pair, opcode, basis, expected):
-    trace, pairs = traced_pair
-    qua_utils.play_gate(None, pairs, basis)
-    assert trace.ops(opcode) == expected
+HANDLER_CIRCUITS = [[], [7, CZ], [5], [CZ, CZ, 0]]
 
 
-def test_play_gate_body_has_no_align_and_play_sequence_gate_loop_is_clean():
-    impl = inspect.getsource(play_gate).split('"""', 2)[-1]
-    assert "align(" not in impl
-
-    seq_src = inspect.getsource(play_sequence)
-    loop_start = seq_src.index("with for_(gate_index")
-    loop_end = seq_src.index("readout_save_and_reset")
-    gate_for = seq_src[loop_start:loop_end]
-    assert "play_gate(" in gate_for
-    assert "align(" not in gate_for
+def test_handler_refuses_a_pair_missing_a_calibrated_xy_operation():
+    with pytest.raises(qua_utils.XYOperationsUnavailable, match="'-y90'"):
+        qua_utils.QuaProgramHandler(_handler_node(), 1, HANDLER_CIRCUITS, None, [_xy_pair(("-y90",))])
 
 
-# ------------------------------------------------ single-qubit basis (XZ / XY)
+def test_handler_packs_the_declared_array_from_phase_folded_opcodes():
+    handler = qua_utils.QuaProgramHandler(_handler_node(), 1, HANDLER_CIRCUITS, None, [_xy_pair()])
+    assert handler.packed_sequence == pack_phase_folded_circuits(HANDLER_CIRCUITS)
 
 
-@pytest.mark.parametrize("basis", ["XY", "XZ"])
-def test_stamp_records_single_qubit_basis_and_encoding(basis):
-    stamped = stamp_execution_format(xr.Dataset(), _node(use_input_stream=False, single_qubit_basis=basis))
-    assert stamped.attrs["rb_single_qubit_basis"] == basis
-    assert stamped.attrs["rb_encoding_version"] == RB_ENCODING_VERSIONS[basis]
-    assert stamped.attrs["rb_basis_gates"] == ",".join(RB_BASIS_GATES[basis])
+def test_handler_streams_padded_chunks_that_unpack_to_the_circuits():
+    handler = qua_utils.QuaProgramHandler(
+        _handler_node(use_input_stream=True, max_chunk_ints=6), 1, HANDLER_CIRCUITS, None, [_xy_pair()]
+    )
+    padded = handler._padded_chunks()
+    assert len(padded) > 1
+    assert all(len(packet) == handler.declared_size for packet in padded)
+    recovered = [c for packet in padded for c in unpack_phase_folded_packet(packet, allow_padding=True)]
+    assert recovered == HANDLER_CIRCUITS
 
 
-@pytest.mark.parametrize("use_input_stream", [False, True])
-def test_stamped_dataset_round_trips_through_scipy(tmp_path, use_input_stream):
-    ds = xr.Dataset({"fit_alpha": ("qubit_pair", [0.902])})
-    stamped = stamp_execution_format(ds, _node(use_input_stream=use_input_stream))
-    path = tmp_path / "ds_fit.nc"
-    stamped.to_netcdf(path, engine="scipy")
-    with xr.open_dataset(path, engine="scipy") as restored:
-        xr.testing.assert_identical(restored, stamped)
+def test_legacy_dispatch_is_gone_from_qua_utils():
+    assert not hasattr(qua_utils, "play_gate")
+    assert not hasattr(qua_utils, "build_single_depth_chunks")
+    assert callable(qua_utils.play_phase_folded_gate)
+    assert callable(qua_utils.play_sequence)
 
 
-def test_summary_counts_virtual_rz_as_non_physical_only_in_xz():
-    qc = QuantumCircuit(2)
-    qc.sx(0)
-    qc.rz(np.pi / 2, 0)
-    qc.cz(0, 1)
-    qc.barrier()
-    silent = lambda message: None  # noqa: E731
-    xz = summarize_transpiled_depth(1, [qc], single_qubit_basis="XZ", log_callable=silent)
-    assert xz["avg_transpiled_gates_per_clifford"] == 3.0
-    assert xz["avg_physical_gates_per_clifford"] == 2.0
-    assert xz["avg_1q_per_clifford"] == 1.0
-    xy = summarize_transpiled_depth(1, [qc], single_qubit_basis="XY", log_callable=silent)
-    assert xy["avg_physical_gates_per_clifford"] == 3.0
+# ------------------------------------------------------------------- reference identity in the fits
 
 
 def _survival_dataset(seed: int = 0, shots: int = 2000, sequences: int = 4) -> xr.Dataset:
@@ -800,86 +600,94 @@ def _survival_dataset(seed: int = 0, shots: int = 2000, sequences: int = 4) -> x
     )
 
 
-def _irb_node(fidelity: dict, single_qubit_basis: str):
+def _saved_ds_fit(attrs: dict) -> xr.Dataset:
+    depths = np.array([0, 2, 4, 8, 16, 32, 64])
+    curve = (0.75 * 0.97**depths + 0.25)[None, :]
+    return xr.Dataset(
+        {
+            "survival_probability": (("qubit_pair", "circuit_depth"), curve),
+            "fitted_curve": (("qubit_pair", "circuit_depth"), curve),
+            "fit_alpha": ("qubit_pair", [0.97]),
+        },
+        coords={"qubit_pair": ["qA2-qA1"], "circuit_depth": depths},
+        attrs=attrs,
+    )
+
+
+def _irb_node(fidelity: dict):
     logs: list[str] = []
     macro = SimpleNamespace(fidelity=fidelity, extras={})
     node = SimpleNamespace(
-        parameters=SimpleNamespace(operation="cz_unipolar", single_qubit_basis=single_qubit_basis),
+        parameters=SimpleNamespace(operation="cz_unipolar"),
         machine=SimpleNamespace(qubit_pairs={"qA2-qA1": SimpleNamespace(macros={"cz_unipolar": macro})}),
         log=logs.append,
     )
     return node, logs
 
 
-def test_irb_skips_a_reference_in_the_other_basis():
-    reference = {"StandardRB_alpha": 0.97, "StandardRB": 0.977, "StandardRB_single_qubit_basis": "XZ"}
-    node, logs = _irb_node(reference, "XY")
-    ds_fit = fit_irb_pair(_survival_dataset(), node, "qA2-qA1")
-    assert np.isnan(float(ds_fit.fidelity))
-    assert np.isnan(float(ds_fit.standard_rb_alpha))
-    assert not bool(ds_fit.success)
-    assert REFERENCE_BASIS_SKIPPED_ISSUE in str(ds_fit.fit_issues.values)
-    assert len(logs) == 1 and "XZ" in logs[0] and "rejected" in logs[0]
-
-
-def test_irb_uses_a_reference_in_the_same_basis_silently():
-    reference = {"StandardRB_alpha": 0.97, "StandardRB": 0.977, "StandardRB_single_qubit_basis": "XY"}
-    node, logs = _irb_node(reference, "XY")
-    ds_fit = fit_irb_pair(_survival_dataset(), node, "qA2-qA1")
+def test_irb_uses_a_reference_of_the_same_identity_silently():
+    node, logs = _irb_node(dict(V5_REFERENCE))
+    ds_fit = fit_irb_pair(_survival_dataset(), node, "qA2-qA1", identity=CURRENT_IDENTITY)
     assert np.isfinite(float(ds_fit.fidelity))
     assert float(ds_fit.standard_rb_alpha) == pytest.approx(0.97)
     assert logs == []
 
 
-def test_irb_rejects_a_legacy_reference_without_basis():
-    node, logs = _irb_node({"StandardRB_alpha": 0.97, "StandardRB": 0.977}, "XZ")
-    ds_fit = fit_irb_pair(_survival_dataset(), node, "qA2-qA1")
+@pytest.mark.parametrize(
+    "stamp",
+    [
+        {"StandardRB_encoding_version": 4, "StandardRB_compiler": "virtual_z"},
+        {"StandardRB_single_qubit_basis": "XY"},
+        {},
+    ],
+    ids=["v4-XZ", "v3-XY", "unstamped"],
+)
+def test_irb_rejects_a_reference_of_another_encoding(stamp):
+    node, logs = _irb_node({"StandardRB_alpha": 0.97, "StandardRB": 0.977, **stamp})
+    ds_fit = fit_irb_pair(_survival_dataset(), node, "qA2-qA1", identity=CURRENT_IDENTITY)
     assert np.isnan(float(ds_fit.fidelity))
+    assert np.isnan(float(ds_fit.standard_rb_alpha))
     assert not bool(ds_fit.success)
-    assert len(logs) == 1 and "legacy" in logs[0] and "rejected" in logs[0]
+    assert REFERENCE_IDENTITY_SKIPPED_ISSUE in str(ds_fit.fit_issues.values)
+    assert len(logs) == 1 and "rejected" in logs[0]
 
 
-def _pairs_node(fidelity: dict, single_qubit_basis: str):
-    node, logs = _irb_node(fidelity, single_qubit_basis)
-    return node, logs, [SimpleNamespace(name="qA2-qA1")]
-
-
-def test_require_standard_rb_basis_raises_before_acquisition_on_mismatch():
-    node, _, pairs = _pairs_node({"StandardRB_alpha": 0.97, "StandardRB_single_qubit_basis": "XZ"}, "XY")
-    with pytest.raises(ValueError, match="single_qubit_basis='XY'") as exc:
-        fit_utils.require_standard_rb_basis(node, pairs)
-    assert "'XZ'" in str(exc.value) and "Rerun 37a" in str(exc.value)
-
-
-def test_require_standard_rb_basis_passes_on_match_and_warns_on_legacy():
-    node, logs, pairs = _pairs_node({"StandardRB_alpha": 0.97, "StandardRB_single_qubit_basis": "XY"}, "XY")
-    fit_utils.require_standard_rb_basis(node, pairs)
-    assert logs == []
-    node, logs, pairs = _pairs_node({"StandardRB_alpha": 0.97}, "XY")
-    fit_utils.require_standard_rb_basis(node, pairs)
-    assert len(logs) == 1 and "legacy" in logs[0]
-
-
-def test_require_standard_rb_basis_ignores_pairs_without_a_reference():
-    node, logs, pairs = _pairs_node({}, "XY")
-    fit_utils.require_standard_rb_basis(node, pairs)
-    assert logs == []
-
-
-def test_irb_overlay_basis_from_saved_ds_fit_takes_precedence(monkeypatch):
-    depths = np.array([0, 2, 4, 8, 16, 32, 64])
-    saved = xr.Dataset(
-        {
-            "survival_probability": (("qubit_pair", "circuit_depth"), (0.75 * 0.97**depths + 0.25)[None, :]),
-            "fitted_curve": (("qubit_pair", "circuit_depth"), (0.75 * 0.97**depths + 0.25)[None, :]),
-            "fit_alpha": ("qubit_pair", [0.97]),
-        },
-        coords={"qubit_pair": ["qA2-qA1"], "circuit_depth": depths},
-        attrs={"rb_single_qubit_basis": "XZ"},
+def test_saved_reference_identity_takes_precedence_over_the_state(monkeypatch):
+    monkeypatch.setattr(
+        fit_utils,
+        "load_saved_ds_fit",
+        lambda load_id: _saved_ds_fit({"rb_encoding_version": 4, "rb_compiler": "virtual_z"}),
     )
-    monkeypatch.setattr(fit_utils, "load_saved_ds_fit", lambda load_id: saved)
-    reference = {"StandardRB_alpha": 0.97, "StandardRB_load_id": 7, "StandardRB_single_qubit_basis": "XY"}
-    node, logs = _irb_node(reference, "XY")
-    ds_fit = fit_irb_pair(_survival_dataset(), node, "qA2-qA1")
+    node, logs = _irb_node({**V5_REFERENCE, "StandardRB_load_id": 7})
+    ds_fit = fit_irb_pair(_survival_dataset(), node, "qA2-qA1", identity=CURRENT_IDENTITY)
     assert np.isnan(float(ds_fit.fidelity))
-    assert len(logs) == 1 and "XZ" in logs[0] and "rejected" in logs[0]
+    assert len(logs) == 1 and "encoding v4" in logs[0] and "rejected" in logs[0]
+
+
+def test_historical_record_is_fitted_against_its_own_encoding(monkeypatch):
+    monkeypatch.setattr(
+        fit_utils,
+        "load_saved_ds_fit",
+        lambda load_id: _saved_ds_fit({"rb_encoding_version": 4, "rb_single_qubit_basis": "XZ"}),
+    )
+    node, logs = _irb_node({"StandardRB_alpha": 0.97, "StandardRB": 0.977, "StandardRB_load_id": 7})
+    ds_fit = fit_irb_pair(_survival_dataset(), node, "qA2-qA1", identity=(4, "virtual_z"))
+    assert np.isfinite(float(ds_fit.fidelity))
+    assert logs == []
+
+
+def test_require_standard_rb_compatible_refuses_another_encoding_before_acquisition():
+    historical = {"StandardRB_alpha": 0.97, "StandardRB_encoding_version": 4, "StandardRB_compiler": "virtual_z"}
+    node, _ = _irb_node(historical)
+    with pytest.raises(ValueError, match="Rerun 37a"):
+        require_standard_rb_compatible(node, [SimpleNamespace(name="qA2-qA1")])
+
+
+def test_require_standard_rb_compatible_accepts_the_current_identity_and_logs_unstamped():
+    pairs = [SimpleNamespace(name="qA2-qA1")]
+    node, logs = _irb_node(dict(V5_REFERENCE))
+    require_standard_rb_compatible(node, pairs)
+    assert logs == []
+    node, logs = _irb_node({"StandardRB_alpha": 0.97})
+    require_standard_rb_compatible(node, pairs)
+    assert len(logs) == 1 and "unstamped" in logs[0]

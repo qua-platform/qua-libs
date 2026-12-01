@@ -3,17 +3,17 @@
 Per-qubit-pair fitting lives in ``fit_utils.py``. Alpha -> fidelity conversion
 lives in ``fidelity.py``. Result types and logging live in ``reporting.py``.
 
-Standard / interleaved 37a/37b transpile to the ``single_qubit_basis`` gate set:
-``XZ`` (``{cz, rz, sx, x}``, virtual Z) or ``XY`` (``{cz, sx, x, ry, y}``, analog Y).
-Error per Clifford (EPC) is the RB observable. Error per gate (EPG) divides by the
-physical-gate count, which excludes virtual ``rz``; the two bases therefore have
-different EPG denominators. Compare EPG only between runs of the same basis.
+37a / 37b run one encoding: the phase-folded XZ-to-XY path (encoding v5, compiler ``xz_phase_folded_xy``).
+Error per Clifford (EPC) is the RB observable. Error per gate (EPG) divides by the physical gate count of the emitted
+opcodes (nonidentity local pulses plus CZs). Records of earlier encodings (XY v3, XZ v4) are analysed with the physical
+counts and identity they were acquired with. EPG is not comparable across encodings.
 
 """
 
 from __future__ import annotations
 
 import enum
+from datetime import datetime
 from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
@@ -22,13 +22,20 @@ from qualibrate import QualibrationNode
 
 from calibration_utils.two_qubit_rb import fidelity, fit_utils
 from calibration_utils.two_qubit_rb.coherence_limit import try_coherence_limit_epg
-from calibration_utils.two_qubit_rb.packing import RB_ENCODING_VERSIONS
+from calibration_utils.two_qubit_rb.packing import (
+    CURRENT_IDENTITY,
+    RB_BASIS_GATES,
+    RB_COMPILER,
+    RB_ENCODING_VERSION,
+    RBIdentity,
+    describe_identity,
+    stamped_identity,
+)
 from calibration_utils.two_qubit_rb.parameters import (
     CANONICAL_ANALYSIS_DIMS,
     DECLARED_RAW_DIMS,
     STREAMED_RAW_DIMS,
 )
-from calibration_utils.two_qubit_rb.rb_cache import RB_BASIS_GATES
 from calibration_utils.two_qubit_rb.reporting import (
     IRBFitResult,
     LeakageFit,
@@ -36,17 +43,15 @@ from calibration_utils.two_qubit_rb.reporting import (
     SRBFitResult,
 )
 
-# Dataset attr for new acquisitions. Bump together with :data:`RB_ENCODING_VERSIONS`
-# when the science-result layout or gate-only executor contract changes.
-RB_EXECUTION_FORMAT_VERSION = 2
+# Dataset attr for new acquisitions. Bump together with the encoding when the science-result layout or the
+# gate-only executor contract changes.
+RB_EXECUTION_FORMAT_VERSION = 3
 
 IRB_RERUN_37A_MESSAGE = (
-    "Interleaved CZ RB (37b) must use a Standard RB (37a) reference acquired with the same "
-    "single_qubit_basis (XZ: basis {cz, rz, sx, x}; XY: basis {cz, sx, x, ry, y}; gate-only circuits, "
-    "readout outside the unsafe switch). A reference in the other basis, or one that predates this "
-    "format, is not used for the CZ fidelity: rerun 37a_two_qubit_standard_rb in the same basis. "
-    "EPG is not comparable across bases (virtual rz is not a physical gate); EPC remains the RB "
-    "observable."
+    "Interleaved CZ RB (37b) needs a Standard RB (37a) reference acquired with the same encoding "
+    f"({describe_identity(CURRENT_IDENTITY)}: phase-folded gate-only circuits, readout and reset outside the unsafe "
+    "switch). A reference stamped with an older encoding (XY v3, XZ v4) or unstamped is not used for the CZ fidelity: "
+    "rerun 37a_two_qubit_standard_rb. EPG is not comparable across encodings; EPC remains the RB observable."
 )
 
 
@@ -57,18 +62,60 @@ class RBMode(enum.Enum):
     INTERLEAVED = "interleaved"
 
 
+def _now() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def identity_fields() -> dict[str, Any]:
+    """The encoding identity as the two stamps written to QUAM state and extras."""
+    return {"encoding_version": RB_ENCODING_VERSION, "compiler": RB_COMPILER}
+
+
+def dataset_identity(attrs) -> RBIdentity | None:
+    """Encoding identity recorded on a dataset; pre-v5 records map their ``rb_single_qubit_basis`` to v3 / v4."""
+    return stamped_identity(
+        attrs.get("rb_encoding_version"),
+        attrs.get("rb_compiler"),
+        attrs.get("rb_single_qubit_basis"),
+    )
+
+
 def stamp_execution_format(ds: xr.Dataset, node: QualibrationNode) -> xr.Dataset:
-    """Record encoding/execution version, single-qubit basis, and raw acquisition order on a new dataset."""
+    """Record the execution format, encoding identity and raw acquisition order on a new acquisition.
+
+    Only new acquisitions are stamped. Records loaded for analysis keep their own stamps (:func:`carry_execution_format`).
+    """
     use_input_stream = bool(node.parameters.use_input_stream)
-    single_qubit_basis = node.parameters.single_qubit_basis
     ds.attrs["rb_execution_format_version"] = RB_EXECUTION_FORMAT_VERSION
-    ds.attrs["rb_single_qubit_basis"] = single_qubit_basis
-    ds.attrs["rb_encoding_version"] = RB_ENCODING_VERSIONS[single_qubit_basis]
-    ds.attrs["rb_basis_gates"] = ",".join(RB_BASIS_GATES[single_qubit_basis])
+    ds.attrs["rb_encoding_version"] = RB_ENCODING_VERSION
+    ds.attrs["rb_compiler"] = RB_COMPILER
+    ds.attrs["rb_basis_gates"] = ",".join(RB_BASIS_GATES)
     ds.attrs["rb_raw_acquisition_order"] = ",".join(STREAMED_RAW_DIMS if use_input_stream else DECLARED_RAW_DIMS)
     ds.attrs["rb_canonical_order"] = ",".join(CANONICAL_ANALYSIS_DIMS)
     ds.attrs["rb_use_input_stream"] = use_input_stream
     return ds
+
+
+def carry_execution_format(source: xr.Dataset, target: xr.Dataset) -> xr.Dataset:
+    """Copy the ``rb_*`` stamps of the raw record onto a derived dataset, so reanalysis keeps the original identity."""
+    for key, value in source.attrs.items():
+        if key.startswith("rb_"):
+            target.attrs[key] = value
+    return target
+
+
+def leakage_reference_for_state(leakage_result: dict) -> dict:
+    """37a's ``extras["leakage_per_2q_clifford"]``: L1 and L2 per 2Q Clifford for each series, with the encoding identity.
+
+    ``leakage_result`` is this pair's ``node.results["leakage_results"]`` entry.
+    """
+    entry = {
+        series: {key: rates[key] for key in ("l1", "l1_stderr", "l2", "l2_stderr")}
+        for series, rates in leakage_result["per_clifford"].items()
+    }
+    entry.update(identity_fields())
+    entry["updated_at"] = _now()
+    return entry
 
 
 def process_raw_dataset(ds: xr.Dataset, node: QualibrationNode | None = None) -> xr.Dataset:
@@ -94,14 +141,23 @@ def fit_raw_data(
 
     With ``leakage`` (``measure_leakage`` runs), fit the leaked population instead; ``mode`` then
     says whether the CZ is interleaved (37b), which adds the leakage per CZ.
+
+    The dataset's own encoding identity decides which 37a reference a 37b fit may use: a reference is used only if it
+    carries the same identity. A record of an earlier encoding is therefore reanalysed against its own reference.
     """
+    identity = dataset_identity(ds.attrs)
+    if identity != CURRENT_IDENTITY:
+        node.log(
+            f"Analysing a {describe_identity(identity)} record: EPG uses the physical gate count stored with it, "
+            "and a 37a reference is used only if it carries the same encoding."
+        )
     if mode is RBMode.INTERLEAVED:
         node.log(IRB_RERUN_37A_MESSAGE)
     if leakage:
         interleaved = mode is RBMode.INTERLEAVED
         ds_fit = ds.groupby("qubit_pair").apply(
             lambda da: fit_utils.fit_leakage_pair(
-                da, node, str(np.asarray(da.qubit_pair.values).item()), interleaved=interleaved
+                da, node, str(np.asarray(da.qubit_pair.values).item()), interleaved=interleaved, identity=identity
             )
         )
         return _extract_leakage_results(ds_fit, interleaved=interleaved)
@@ -111,7 +167,7 @@ def fit_raw_data(
         ds_fit, fit_results = _extract_srb_results(ds_fit, node)
     else:
         ds_fit = ds.groupby("qubit_pair").apply(
-            lambda da: fit_utils.fit_irb_pair(da, node, str(np.asarray(da.qubit_pair.values).item()))
+            lambda da: fit_utils.fit_irb_pair(da, node, str(np.asarray(da.qubit_pair.values).item()), identity=identity)
         )
         ds_fit, fit_results = _extract_irb_results(ds_fit, node)
 

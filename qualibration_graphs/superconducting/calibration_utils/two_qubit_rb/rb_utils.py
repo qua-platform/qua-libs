@@ -1,56 +1,31 @@
 """Randomized benchmarking circuit generation utilities.
 
 This module provides classes for generating standard and interleaved
-randomized benchmarking circuits.
+randomized benchmarking circuits, transpiled to the single production gate set
+``{cz, rz, sx, x}``, and the lowering of each transpiled depth to phase-folded opcodes.
 """
 
 # pylint: disable=duplicate-code,use-implicit-booleaness-not-comparison-to-zero
 
 import copy
-from typing import Literal
+from typing import Callable
 
 import numpy as np
 from qiskit import QuantumCircuit, transpile
-from qiskit.circuit.equivalence_library import SessionEquivalenceLibrary as sel
 from qiskit.circuit.instruction import Instruction
 from qiskit.circuit.library import *
 from qiskit.quantum_info import Clifford, Operator, random_clifford
 from tqdm.auto import tqdm
 
-# Analog-XY basis {cz, sx, x, ry, y} is universal for Cliffords, but Qiskit's
-# default SessionEquivalenceLibrary does not translate H / S / Sdg without rz.
-# H = RY(π/2)·X; S = RY(π/2)·SX·RY(-π/2).
-_XY_EQUIVALENCES_REGISTERED = False
+from calibration_utils.two_qubit_rb.circuit_utils import (
+    CZ_OPCODE,
+    PHASE_FOLDED_SLOTS,
+    log_depth_summary,
+    lower_xz_circuit_to_opcodes,
+)
+from calibration_utils.two_qubit_rb.packing import RB_BASIS_GATES
 
-
-def _register_analog_xy_equivalences() -> None:
-    """Add H/S/Sdg → {sx, x, ry} rules to the session equivalence library."""
-    global _XY_EQUIVALENCES_REGISTERED  # pylint: disable=global-statement
-    if _XY_EQUIVALENCES_REGISTERED:
-        return
-
-    hadamard = QuantumCircuit(1)
-    hadamard.ry(np.pi / 2, 0)
-    hadamard.x(0)
-    sel.add_equivalence(HGate(), hadamard)
-
-    phase = QuantumCircuit(1)
-    phase.ry(np.pi / 2, 0)
-    phase.sx(0)
-    phase.ry(-np.pi / 2, 0)
-    sel.add_equivalence(SGate(), phase)
-
-    phase_dg = QuantumCircuit(1)
-    phase_dg.ry(np.pi / 2, 0)
-    phase_dg.x(0)
-    phase_dg.sx(0)
-    phase_dg.ry(-np.pi / 2, 0)
-    sel.add_equivalence(SdgGate(), phase_dg)
-
-    _XY_EQUIVALENCES_REGISTERED = True
-
-
-_register_analog_xy_equivalences()
+N_PHASE_FOLDED_SLOTS = len(PHASE_FOLDED_SLOTS)
 
 
 class RBBase:  # pylint: disable=too-many-instance-attributes
@@ -60,7 +35,6 @@ class RBBase:  # pylint: disable=too-many-instance-attributes
         self,
         circuit_lengths: list[int],
         num_circuits_per_length: int,
-        basis_gates: list[str] = ["cz", "rz", "sx", "x"],
         num_qubits: int = 2,
         reduce_to_1q_cliffords: bool = False,
         seed: int | None = None,
@@ -72,7 +46,6 @@ class RBBase:  # pylint: disable=too-many-instance-attributes
         Args:
             circuit_lengths: List of circuit depths (number of Cliffords) to generate.
             num_circuits_per_length: Number of random circuits to generate per depth.
-            basis_gates: List of basis gates for transpilation.
             num_qubits: Number of qubits in the circuits.
             reduce_to_1q_cliffords: Whether to use single-qubit Cliffords for 2-qubit RB.
             seed: Random seed for circuit generation.
@@ -84,14 +57,14 @@ class RBBase:  # pylint: disable=too-many-instance-attributes
         self.circuit_lengths = circuit_lengths
         self.num_circuits_per_length = num_circuits_per_length
 
-        self.basis_gates = basis_gates
+        self.basis_gates = list(RB_BASIS_GATES)
         self.seed = seed if seed is not None else np.random.randint(0, 1000000)
         self.rolling_seed = copy.deepcopy(self.seed)
         self.reduce_to_1q_cliffords = reduce_to_1q_cliffords
         self.show_progress = show_progress
 
     def generate_circuits_and_transpile(self, interleaved: bool = False):
-        """Generate circuits and transpile them to the basis gate set."""
+        """Generate circuits and transpile them to the production gate set."""
         self.circuits = self.generate_circuits(interleaved)
         items = self.circuits.items()
         if self.show_progress:
@@ -192,9 +165,8 @@ class RBBase:  # pylint: disable=too-many-instance-attributes
         rotations across Clifford boundaries. One ``transpile`` call handles all
         ``num_circuits_per_length`` circuits at that depth.
 
-        Barriers remain in the returned circuits;
-        :func:`~calibration_utils.two_qubit_rb.circuit_utils.circuit_to_layer_ints`
-        skips barrier-only DAG layers when encoding.
+        Barriers remain in the returned circuits. They delimit the logical Cliffords counted in
+        :func:`lower_transpiled_depth` and are flush points of the phase-folding lowerer.
 
         Args:
             circuits: List of circuits at a single depth to transpile.
@@ -221,7 +193,6 @@ class StandardRB(RBBase):
         self,
         amplification_lengths: list[int],
         num_circuits_per_length: int,
-        basis_gates: list[str] = ["cz", "rz", "sx", "x"],
         num_qubits: int = 2,
         reduce_to_1q_cliffords: bool = False,
         seed: int | None = None,
@@ -233,7 +204,6 @@ class StandardRB(RBBase):
         Args:
             amplification_lengths: List of circuit depths to generate.
             num_circuits_per_length: Number of random circuits per depth.
-            basis_gates: List of basis gates for transpilation.
             num_qubits: Number of qubits in the circuits.
             reduce_to_1q_cliffords: Whether to use single-qubit Cliffords.
             seed: Random seed for circuit generation.
@@ -243,7 +213,6 @@ class StandardRB(RBBase):
         super().__init__(
             amplification_lengths,
             num_circuits_per_length,
-            basis_gates,
             num_qubits,
             reduce_to_1q_cliffords,
             seed,
@@ -254,14 +223,13 @@ class StandardRB(RBBase):
 
 
 class InterleavedRB(RBBase):
-    """Class for generating interleaved randomized benchmarking circuits."""
+    """Class for generating interleaved CZ randomized benchmarking circuits."""
 
     def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self,
-        target_gate: Literal["cz", "idle_2q"],
+        target_gate: str,
         amplification_lengths: list[int],
         num_circuits_per_length: int,
-        basis_gates: list[str] = ["cz", "rz", "sx", "x"],
         num_qubits: int = 2,
         reduce_to_1q_cliffords: bool = False,
         seed: int | None = None,
@@ -271,10 +239,9 @@ class InterleavedRB(RBBase):
         Initialize interleaved RB circuit generator.
 
         Args:
-            target_gate: The gate to interleave between Cliffords.
+            target_gate: The gate to interleave between Cliffords. Only ``"cz"`` is lowered by the phase-folded path.
             amplification_lengths: List of circuit depths to generate.
             num_circuits_per_length: Number of random circuits per depth.
-            basis_gates: List of basis gates for transpilation.
             num_qubits: Number of qubits in the circuits.
             reduce_to_1q_cliffords: Whether to use single-qubit Cliffords.
             seed: Random seed for circuit generation.
@@ -287,7 +254,6 @@ class InterleavedRB(RBBase):
         super().__init__(
             amplification_lengths,
             num_circuits_per_length,
-            basis_gates,
             num_qubits,
             reduce_to_1q_cliffords,
             seed,
@@ -303,14 +269,65 @@ class InterleavedRB(RBBase):
         Returns:
             A Qiskit instruction representing the target gate.
         """
+        if self.target_gate != "cz":
+            raise ValueError(
+                f"Target gate {self.target_gate!r} is not lowered by the phase-folded RB path; interleave 'cz'."
+            )
         qc = QuantumCircuit(2)
-        if self.target_gate == "cz":
-            qc.cz(0, 1)
-        elif self.target_gate == "idle_2q":
-            qc.id((0, 1))
-        else:
-            raise ValueError(f"Target gate {self.target_gate} not supported")
+        qc.cz(0, 1)
 
         instruction = qc.to_instruction()
         instruction.name = self.target_gate
         return instruction
+
+
+def lower_transpiled_depth(
+    depth: int,
+    circuits: list[QuantumCircuit],
+    *,
+    log_callable: Callable[[str], None] = print,
+) -> tuple[list[list[int]], dict]:
+    """Lower one depth's transpiled circuits to phase-folded opcodes and summarize what the controller emits.
+
+    Logical Clifford counts (for EPC) are the barriers of each transpiled circuit. Physical gate counts come from the
+    emitted opcodes: every nonidentity local pulse on each qubit, plus every CZ. Virtual frame changes and timed idles
+    (opcode 0) are not counted.
+
+    Returns:
+        ``(lowered, summary)`` where ``lowered`` is one opcode list per circuit (depth-major order preserved) and
+        ``summary`` holds the keys read by :func:`~calibration_utils.two_qubit_rb.circuit_utils.log_depth_summary`.
+    """
+    lowered: list[list[int]] = []
+    n_cliffords = 0
+    n_logical_gates = 0
+    n_pulses = 0
+    n_cz = 0
+    for qc in circuits:
+        opcodes, _ = lower_xz_circuit_to_opcodes(qc)
+        lowered.append(opcodes)
+        n_cliffords += qc.count_ops().get("barrier", 0)
+        n_logical_gates += sum(1 for instruction in qc.data if instruction.operation.name != "barrier")
+        for opcode in opcodes:
+            if opcode == CZ_OPCODE:
+                n_cz += 1
+            else:
+                control_slot, target_slot = divmod(opcode, N_PHASE_FOLDED_SLOTS)
+                n_pulses += (control_slot != 0) + (target_slot != 0)
+
+    n_physical = n_pulses + n_cz
+    divisor = n_cliffords or 1
+    summary = {
+        "depth": depth,
+        "num_circuits": len(circuits),
+        "total_cliffords": n_cliffords,
+        "n_total_transpiled_gates": n_logical_gates,
+        "n_total_transpiled_physical_gates": n_physical,
+        "total_1q_gates": n_pulses,
+        "total_cz_gates": n_cz,
+        "avg_transpiled_gates_per_clifford": n_logical_gates / divisor if n_cliffords else 0.0,
+        "avg_physical_gates_per_clifford": n_physical / divisor if n_cliffords else 0.0,
+        "avg_1q_per_clifford": n_pulses / divisor if n_cliffords else 0.0,
+        "avg_cz_per_clifford": n_cz / divisor if n_cliffords else 0.0,
+    }
+    log_depth_summary(summary, log_callable=log_callable)
+    return lowered, summary

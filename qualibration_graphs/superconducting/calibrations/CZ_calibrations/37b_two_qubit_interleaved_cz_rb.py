@@ -23,8 +23,9 @@ from calibration_utils.two_qubit_rb import (
     QuaProgramHandler,
     build_sweep_axes,
     cache_key,
-    circuit_to_layer_ints,
     fit_raw_data,
+    leakage_per_cz_entry,
+    log_depth_summary,
     log_irb_results,
     log_leakage_results,
     plot_leakage,
@@ -34,14 +35,13 @@ from calibration_utils.two_qubit_rb import (
     RBMode,
     save,
     stamp_execution_format,
-    log_depth_summary,
-    summarize_transpiled_depth,
     try_load,
     validate_leakage_run,
-    leakage_per_cz_entry,
 )
-from calibration_utils.two_qubit_rb.fit_utils import require_standard_rb_basis
-from calibration_utils.two_qubit_rb.rb_cache import RB_BASIS_GATES
+from calibration_utils.two_qubit_rb.analysis import carry_execution_format, identity_fields
+from calibration_utils.two_qubit_rb.fit_utils import require_standard_rb_compatible
+from calibration_utils.two_qubit_rb.parameters import reject_obsolete_single_qubit_basis
+from calibration_utils.two_qubit_rb.rb_utils import lower_transpiled_depth
 
 # %% {Initialisation}
 description = """
@@ -51,15 +51,14 @@ running two experiments: a reference RB sequence of random Cliffords, and an int
 which the target gate is inserted between every random Clifford. Fitting both survival-probability
 decays as a function of circuit depth and taking the ratio of the two decay rates yields the average
 error of the target gate, independent of the surrounding Clifford errors. Each random sequence is
-generated offline as a Clifford sequence, transpiled to the single-qubit basis chosen by
-``single_qubit_basis`` (XZ, default ['cz', 'rz', 'sx', 'x'], or XY, ['cz', 'sx', 'x', 'ry', 'y']), and
-executed per two-qubit layer using a gate-only switch_case (opcodes 0–37). Readout, state saving, reset,
-and frame cleanup run once per circuit outside that switch. Sequences are truncated to each requested
-depth and end with a recovery gate that returns the qubits to the ground state. Each sequence is played multiple times for averaging, and multiple
-random sequences are generated per depth for statistical significance. The data is post-processed to
-extract the CZ gate error and fidelity. The reference 37a run must have the same ``single_qubit_basis``:
-a reference in another basis, or one with no basis stamp, is rejected (a mismatch raises before acquisition).
-EPG is not comparable across bases; EPC remains the RB observable.
+generated offline as a Clifford sequence, transpiled to {cz, rz, sx, x}, and lowered by the host to phase-folded
+opcodes (0-49, CZ = 49). The opcodes are executed per two-qubit layer by one gate-only switch_case. Readout, state
+saving, reset, and frame cleanup run once per circuit outside that switch. Sequences are truncated to each requested
+depth and end with a recovery gate that returns the qubits to the ground state. Each sequence is played multiple times
+for averaging, and multiple random sequences are generated per depth for statistical significance. The data is
+post-processed to extract the CZ gate error and fidelity. The reference 37a run must carry the same encoding identity
+(encoding v5, compiler xz_phase_folded_xy): a reference from another encoding, or one with no stamp, is rejected (a
+mismatch raises before acquisition). EPG is not comparable across encodings; EPC remains the RB observable.
 
 Key Features:
     - use_input_stream: When enabled, the circuit sequences are streamed to the OPX by using the
@@ -71,15 +70,14 @@ Key Features:
       each qubit. Needs a calibrated g/e/f readout (15_iq_blobs_gef) and reset_type="thermal" or "active_gef".
 
 Prerequisites:
-    - Having calibrated both qubits' single-qubit gates (x90 / x180 and, for XZ, the virtual Z frames; for XY,
-      also y90 / y180 / -y90).
+    - Having calibrated both qubits' single-qubit gates: x90, x180, y90, y180, -x90 and -y90 on the qubit xy channels.
     - Having calibrated the two-qubit gate (cz) that will be used in the Clifford sequences.
     - Having calibrated the readout for both qubits (readout_frequency, amplitude, duration_optimization IQ_blobs).
     - Having set the appropriate flux bias points for the qubit pair.
     - Having calibrated the qubit frequencies and coupling strength.
-    - Having a recent reference Standard RB run (37a_two_qubit_standard_rb) for the same operation,
-      acquired with the same ``single_qubit_basis`` as this run (its ``StandardRB_single_qubit_basis`` is
-      checked before acquisition). Runs that predate the basis stamp are rejected: rerun 37a.
+    - Having a recent reference Standard RB run (37a_two_qubit_standard_rb) for the same operation, acquired with the
+      current encoding. Its ``StandardRB_encoding_version`` and ``StandardRB_compiler`` are checked before acquisition.
+      Runs that predate these stamps are rejected: rerun 37a.
     - For measure_leakage: a 37a run with measure_leakage=True for the same operation (without it,
       only the leakage per interleaved Clifford is reported), and a calibrated g/e/f readout. Its
       survival fit is also the reference for this run's CZ fidelity, so both use the same readout.
@@ -87,8 +85,9 @@ Prerequisites:
 State update:
     - qp.macros[operation].fidelity["InterleavedRB"] (fitted CZ-gate fidelity).
     - qp.macros[operation].fidelity["InterleavedRB_alpha"] (fitted RB decay parameter).
+    - qp.macros[operation].fidelity["InterleavedRB_encoding_version"] and ["InterleavedRB_compiler"] (the identity).
     - With measure_leakage, also qp.macros[operation].extras["leakage_per_cz"] (leakage L1 per CZ, for
-      the pair and for each qubit), when the leakage fit succeeds and a 37a reference exists.
+      the pair and for each qubit, with the identity), when the leakage fit succeeds and a 37a reference exists.
 """
 
 # Be sure to include [Parameters, Quam] so the node has proper type hinting
@@ -113,6 +112,7 @@ def custom_param(node: QualibrationNode[Parameters, Quam]):
 @node.run_action(skip_if=node.parameters.load_data_id is not None)
 def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     """Create the sweep axes and generate the QUA program from the pulse sequence and the node parameters."""
+    reject_obsolete_single_qubit_basis(node.parameters)
 
     if node.parameters.interval_spacing == "linear":
         circuit_depths = np.unique(
@@ -126,7 +126,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     node.log(f"Circuit depths: {circuit_depths}")
 
     node.namespace["qubit_pairs"] = qubit_pairs = get_qubit_pairs(node)
-    require_standard_rb_basis(node, qubit_pairs)
+    require_standard_rb_compatible(node, qubit_pairs)
     if node.parameters.measure_leakage:
         validate_leakage_run(node, qubit_pairs)
 
@@ -138,60 +138,42 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
         use_input_stream=node.parameters.use_input_stream,
     )
 
-    single_qubit_basis = node.parameters.single_qubit_basis
     key = cache_key(
         node.parameters.seed,
         circuit_depths,
         node.parameters.num_circuits_per_depth,
         target_gate="cz",
-        single_qubit_basis=single_qubit_basis,
     )
     cache_dir = Path(__file__).resolve().parents[2] / ".rb_cache"
-    cached = try_load(cache_dir, key, single_qubit_basis=single_qubit_basis)
+    cached = try_load(cache_dir, key)
 
     if cached is not None:
         circuits_as_ints = cached["circuits_as_ints"]
         node.log(f"Loaded {len(circuits_as_ints)} cached interleaved RB circuits")
-        if "depth_summaries" in cached:
-            for summary in cached["depth_summaries"]:
-                log_depth_summary(summary, log_callable=node.log)
+        for summary in cached.get("depth_summaries", []):
+            log_depth_summary(summary, log_callable=node.log)
     else:
         interleaved_RB = InterleavedRB(
             target_gate="cz",
             amplification_lengths=circuit_depths,
             num_circuits_per_length=node.parameters.num_circuits_per_depth,
-            basis_gates=list(RB_BASIS_GATES[single_qubit_basis]),
             num_qubits=2,
             seed=node.parameters.seed,
         )
 
-        transpiled_circuits = interleaved_RB.transpiled_circuits
-        transpiled_circuits_as_ints = {}
+        circuits_as_ints = []  # gate-only phase-folded opcode lists, depth-major
         depth_summaries = []
-        total_circuits = sum(len(c) for c in transpiled_circuits.values())
-        with tqdm(total=total_circuits, desc="Encoding RB circuits to ints", unit="circ") as pbar:
-            for l, circuits in transpiled_circuits.items():
-                encoded = []
-                for qc in circuits:
-                    encoded.append(circuit_to_layer_ints(qc, single_qubit_basis))
-                    pbar.update(1)
-                transpiled_circuits_as_ints[l] = encoded
-                depth_summaries.append(
-                    summarize_transpiled_depth(
-                        l, circuits, single_qubit_basis=single_qubit_basis, log_callable=node.log
-                    )
-                )
-
-        circuits_as_ints = []
-        for circuits_per_len in transpiled_circuits_as_ints.values():
-            for circuit in circuits_per_len:
-                circuits_as_ints.append(circuit)
+        for depth, circuits in tqdm(
+            interleaved_RB.transpiled_circuits.items(), desc="Lowering interleaved RB circuits", unit="depth"
+        ):
+            lowered, summary = lower_transpiled_depth(depth, circuits, log_callable=node.log)
+            circuits_as_ints.extend(lowered)
+            depth_summaries.append(summary)
 
         save(
             cache_dir,
             key,
             {"circuits_as_ints": circuits_as_ints, "depth_summaries": depth_summaries},
-            single_qubit_basis=single_qubit_basis,
         )
         node.log(f"Computed and cached {len(circuits_as_ints)} interleaved RB circuits")
 
@@ -269,7 +251,9 @@ def load_data(node: QualibrationNode[Parameters, Quam]):
 @node.run_action(skip_if=node.parameters.simulate)
 def analyse_data(node: QualibrationNode[Parameters, Quam]):
     """Analyse raw data, fit, log results, set outcomes and store structured fit results."""
-    node.results["ds_proc"] = process_raw_dataset(node.results["ds_raw"], node)
+    node.results["ds_proc"] = carry_execution_format(
+        node.results["ds_raw"], process_raw_dataset(node.results["ds_raw"], node)
+    )
     if node.parameters.measure_leakage:
         ds_leakage, leakage_results = fit_raw_data(node.results["ds_proc"], node, mode=RBMode.INTERLEAVED, leakage=True)
         node.results["leakage_results"] = {k: asdict(v) for k, v in leakage_results.items()}
@@ -277,9 +261,7 @@ def analyse_data(node: QualibrationNode[Parameters, Quam]):
     node.results["ds_fit"], fit_results = fit_raw_data(node.results["ds_proc"], node, mode=RBMode.INTERLEAVED)
     if node.parameters.measure_leakage:
         node.results["ds_fit"] = merge_leakage(node.results["ds_fit"], ds_leakage)
-    if "rb_execution_format_version" in node.results["ds_raw"].attrs:
-        stamp_execution_format(node.results["ds_proc"], node)
-        stamp_execution_format(node.results["ds_fit"], node)
+    carry_execution_format(node.results["ds_raw"], node.results["ds_fit"])
     node.results["fit_results"] = {k: asdict(v) for k, v in fit_results.items()}
     log_irb_results(fit_results, log_callable=node.log)
     threshold = node.parameters.fidelity_threshold
@@ -321,6 +303,7 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
 
 # %% {Update_state}
 with node.record_state_updates():
+    identity = identity_fields()
     for qp in node.namespace["qubit_pairs"]:
         if node.outcomes[qp.name] == "failed":
             continue
@@ -330,9 +313,16 @@ with node.record_state_updates():
         node.machine.qubit_pairs[qp.name].macros[node.parameters.operation].fidelity["InterleavedRB_alpha"] = (
             node.results["fit_results"][qp.name]["alpha"]
         )
+        node.machine.qubit_pairs[qp.name].macros[node.parameters.operation].fidelity[
+            "InterleavedRB_encoding_version"
+        ] = identity["encoding_version"]
+        node.machine.qubit_pairs[qp.name].macros[node.parameters.operation].fidelity["InterleavedRB_compiler"] = (
+            identity["compiler"]
+        )
         if node.parameters.measure_leakage and node.results["leakage_results"][qp.name]["success"]:
             entry = leakage_per_cz_entry(node.results["leakage_results"][qp.name])
             if entry is not None:
+                entry.update(identity)
                 node.machine.qubit_pairs[qp.name].macros[node.parameters.operation].extras["leakage_per_cz"] = entry
 
 

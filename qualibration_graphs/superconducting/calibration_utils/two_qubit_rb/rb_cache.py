@@ -1,16 +1,12 @@
-"""Lightweight file-system cache for pre-computed RB circuit sequences.
+"""Lightweight file-system cache for pre-computed phase-folded RB circuits.
 
-The cache is keyed on the parameters that determine StandardRB / interleaved
-output, the single-qubit basis, and the circuit encoding version. Each entry is
-a small JSON file stored under a configurable directory.
+A key hashes the sequence parameters and the encoding identity (``RB_ENCODING_VERSION``, ``RB_COMPILER``), so a payload
+written by an older encoding is never looked up under a current key. Each entry is a small JSON file holding gate-only
+phase-folded opcodes (0-49) with their identity stamps and per-depth emitted-gate statistics.
 
-Versioned payloads hold gate-only opcode lists (0–37) per basis: XY is version 3
-and XZ is version 4 (:data:`~calibration_utils.two_qubit_rb.packing.RB_ENCODING_VERSIONS`).
-A payload is a hit only if its version and its ``single_qubit_basis`` stamp both match
-the request. Packed packets are built after load so a later change in chunk capacity does
-not retranspile. Unversioned, v1 (marker-terminated), and v2 ZX files are acquisition
-misses and are left on disk; they must not be fed to the executor. Reanalysis may still
-read statistics via :func:`try_load_statistics`.
+A payload is a hit only if both stamps match the current identity. Pre-v5 files (XY v3, XZ v4) are read for statistics
+only, through :func:`try_load_legacy_statistics`; their opcodes are never returned. Packed packets are built after load,
+so a later change in chunk capacity does not retranspile.
 """
 
 from __future__ import annotations
@@ -23,11 +19,24 @@ from pathlib import Path
 from typing import Any
 
 from .packing import (
-    RB_ENCODING_VERSIONS,
+    HISTORICAL_ENCODING_VERSIONS,
+    RB_BASIS_GATES,
+    RB_COMPILER,
+    RB_ENCODING_VERSION,
     CircuitPackingError,
     SingleQubitBasis,
-    validate_circuit_list,
+    validate_phase_folded_circuit_list,
 )
+
+__all__ = [
+    "RB_BASIS_GATES",
+    "cache_key",
+    "historical_cache_key",
+    "save",
+    "try_load",
+    "try_load_legacy_statistics",
+    "try_load_statistics",
+]
 
 _STATISTICS_KEYS = (
     "average_gates_per_clifford",
@@ -36,8 +45,8 @@ _STATISTICS_KEYS = (
     "depth_summaries",
 )
 
-# Gate sets per single-qubit basis. XZ: ``rz`` is a virtual frame change, not a pulse.
-RB_BASIS_GATES: dict[str, tuple[str, ...]] = {
+# Gate sets the pre-v5 keys were hashed with. Only used to reproduce those keys for statistics lookups.
+_HISTORICAL_BASIS_GATES: dict[str, tuple[str, ...]] = {
     "XZ": ("cz", "rz", "sx", "x"),
     "XY": ("cz", "sx", "x", "ry", "y"),
 }
@@ -69,31 +78,33 @@ def cache_key(
     circuit_depths: list[int],
     num_circuits_per_depth: int,
     *,
-    single_qubit_basis: SingleQubitBasis,
     target_gate: str | None = None,
 ) -> str:
-    """Return a hex SHA-256 digest that uniquely identifies an RB config and single-qubit basis.
+    """Return the hex SHA-256 key of an RB sequence set under the current encoding identity.
 
-    When *target_gate* is supplied the hash includes it, so standard and interleaved caches never
-    collide. The basis, its encoding version, and its gate set are always hashed, so XZ and XY
-    acquisitions never share a key.
+    When *target_gate* is supplied the hash includes it, so standard and interleaved caches never collide.
     """
     blob_dict = _key_blob(seed, circuit_depths, num_circuits_per_depth, target_gate)
-    blob_dict["single_qubit_basis"] = single_qubit_basis
-    blob_dict["encoding_version"] = RB_ENCODING_VERSIONS[single_qubit_basis]
-    blob_dict["basis_gates"] = sorted(RB_BASIS_GATES[single_qubit_basis])
+    blob_dict["encoding_version"] = RB_ENCODING_VERSION
+    blob_dict["compiler"] = RB_COMPILER
+    blob_dict["basis_gates"] = sorted(RB_BASIS_GATES)
     return _digest(blob_dict)
 
 
-def legacy_cache_key(
+def historical_cache_key(
     seed: int,
     circuit_depths: list[int],
     num_circuits_per_depth: int,
     *,
+    single_qubit_basis: SingleQubitBasis,
     target_gate: str | None = None,
 ) -> str:
-    """Return the unversioned key (pre-v2 files) used for statistics-only lookup."""
-    return _digest(_key_blob(seed, circuit_depths, num_circuits_per_depth, target_gate))
+    """Return the key a pre-v5 run wrote (XY v3 or XZ v4). Used to read its statistics only."""
+    blob_dict = _key_blob(seed, circuit_depths, num_circuits_per_depth, target_gate)
+    blob_dict["single_qubit_basis"] = single_qubit_basis
+    blob_dict["encoding_version"] = HISTORICAL_ENCODING_VERSIONS[single_qubit_basis]
+    blob_dict["basis_gates"] = sorted(_HISTORICAL_BASIS_GATES[single_qubit_basis])
+    return _digest(blob_dict)
 
 
 def _read_json(cache_dir: Path, key: str) -> dict[str, Any] | None:
@@ -110,59 +121,42 @@ def _read_json(cache_dir: Path, key: str) -> dict[str, Any] | None:
     return data
 
 
-def _payload_encoding_version(data: dict[str, Any]) -> int | None:
-    if "encoding_version" not in data:
-        return None
-    value = data["encoding_version"]
-    if isinstance(value, bool) or not isinstance(value, int):
-        return None
-    return value
+def _is_current(data: dict[str, Any]) -> bool:
+    version = data.get("encoding_version")
+    return (
+        not isinstance(version, bool)
+        and isinstance(version, int)
+        and version == RB_ENCODING_VERSION
+        and data.get("compiler") == RB_COMPILER
+    )
 
 
-def try_load(
-    cache_dir: Path,
-    key: str,
-    *,
-    single_qubit_basis: SingleQubitBasis,
-) -> dict[str, Any] | None:
-    """Return cached gate-only data for *single_qubit_basis*, or *None* on a cache miss.
+def try_load(cache_dir: Path, key: str) -> dict[str, Any] | None:
+    """Return the executable payload of the current encoding, or *None* on a miss.
 
-    A hit needs the encoding version of *single_qubit_basis* and a ``single_qubit_basis`` stamp equal
-    to it. Missing files, JSON errors, other versions (including unversioned, v1, and v2 ZX),
-    unstamped or other-basis payloads, and malformed payloads are misses. Old files are not deleted
-    and are not reinterpreted as gate sequences.
+    Misses: missing or unreadable files, payloads stamped with another encoding or compiler (including unstamped),
+    and any opcode outside the phase-folded alphabet. Such files are left on disk.
     """
     data = _read_json(cache_dir, key)
-    if data is None:
-        return None
-    if _payload_encoding_version(data) != RB_ENCODING_VERSIONS[single_qubit_basis]:
-        return None
-    if data.get("single_qubit_basis") != single_qubit_basis:
+    if data is None or not _is_current(data):
         return None
     circuits = data.get("circuits_as_ints")
     if not isinstance(circuits, list):
         return None
     try:
-        data["circuits_as_ints"] = validate_circuit_list(circuits)
+        data["circuits_as_ints"] = validate_phase_folded_circuit_list(circuits)
     except CircuitPackingError:
         return None
     return data
 
 
 def try_load_statistics(cache_dir: Path, key: str) -> dict[str, Any] | None:
-    """Return gate-count summaries from any encoding, never circuit opcodes.
-
-    Intended for ``load_data`` / IRB overlay reanalysis of legacy cache files.
-    The returned dict has no ``circuits_as_ints`` key so callers cannot feed
-    marker-terminated or ZX-v2 lists into the executor.
-    """
+    """Return gate statistics of the current encoding (never circuit opcodes), or *None*."""
     data = _read_json(cache_dir, key)
-    if data is None:
+    if data is None or not _is_current(data):
         return None
     stats = {k: data[k] for k in _STATISTICS_KEYS if k in data}
-    if not stats:
-        return None
-    return stats
+    return stats or None
 
 
 def try_load_legacy_statistics(
@@ -174,36 +168,36 @@ def try_load_legacy_statistics(
     single_qubit_basis: SingleQubitBasis,
     target_gate: str | None = None,
 ) -> dict[str, Any] | None:
-    """Statistics-only lookup under the unversioned key, used only when the basis is known to match.
+    """Gate statistics of a pre-v5 run (XY v3 or XZ v4) under its historical key, or *None*.
 
-    Unversioned files carry no ``single_qubit_basis`` stamp, so their basis-dependent statistics
-    (gates and 1Q/CZ counts per Clifford) are skipped and this returns *None*.
+    Returned for ``load_data`` reanalysis, so the EPG denominator of an old record stays the one it was acquired with.
+    Opcodes are never returned.
     """
-    key = legacy_cache_key(seed, circuit_depths, num_circuits_per_depth, target_gate=target_gate)
+    key = historical_cache_key(
+        seed, circuit_depths, num_circuits_per_depth, single_qubit_basis=single_qubit_basis, target_gate=target_gate
+    )
     data = _read_json(cache_dir, key)
-    if data is None or data.get("single_qubit_basis") != single_qubit_basis:
+    if data is None:
         return None
-    return try_load_statistics(cache_dir, key)
+    if data.get("encoding_version") != HISTORICAL_ENCODING_VERSIONS[single_qubit_basis]:
+        return None
+    if data.get("single_qubit_basis") != single_qubit_basis:
+        return None
+    stats = {k: data[k] for k in _STATISTICS_KEYS if k in data}
+    return stats or None
 
 
-def save(
-    cache_dir: Path,
-    key: str,
-    data: dict[str, Any],
-    *,
-    single_qubit_basis: SingleQubitBasis,
-) -> None:
-    """Atomically write *data* as JSON (write to tmp then rename).
+def save(cache_dir: Path, key: str, data: dict[str, Any]) -> None:
+    """Atomically write *data* as JSON (write to tmp then rename), stamped with the current identity.
 
-    Stamps ``encoding_version`` and ``single_qubit_basis`` for *single_qubit_basis*. Validates
-    ``circuits_as_ints`` when present so the on-disk payload is gate-only.
+    Validates ``circuits_as_ints`` when present so the on-disk payload is gate-only and phase-folded.
     """
     payload = dict(data)
-    payload["encoding_version"] = RB_ENCODING_VERSIONS[single_qubit_basis]
-    payload["single_qubit_basis"] = single_qubit_basis
+    payload["encoding_version"] = RB_ENCODING_VERSION
+    payload["compiler"] = RB_COMPILER
     circuits = payload.get("circuits_as_ints")
     if circuits is not None:
-        payload["circuits_as_ints"] = validate_circuit_list(circuits)
+        payload["circuits_as_ints"] = validate_phase_folded_circuit_list(circuits)
 
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)

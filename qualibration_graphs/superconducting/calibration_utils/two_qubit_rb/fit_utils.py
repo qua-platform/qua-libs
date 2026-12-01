@@ -32,14 +32,15 @@ from calibration_utils.common_utils.rb import (
     read_confusion_matrix,
 )
 from calibration_utils.two_qubit_rb import fidelity
+from calibration_utils.two_qubit_rb.packing import RBIdentity, describe_identity, stamped_identity, CURRENT_IDENTITY
 
 # Empirical tolerances for soft (log-only) survival-curve sanity checks — not
 # derived from a model; chosen to flag clearly-off data without false-positiving
 # on ordinary shot noise.
 _MONOTONIC_DECAY_MIN_TOLERANCE = 0.03
 _SHALLOW_SURVIVAL_THRESHOLD = 0.35
-REFERENCE_BASIS_SKIPPED_ISSUE = (
-    "37a reference is unstamped (legacy) or in another single-qubit basis; interleaved fidelity not computed from it."
+REFERENCE_IDENTITY_SKIPPED_ISSUE = (
+    "37a reference is unstamped (legacy) or from another encoding; interleaved fidelity not computed from it."
 )
 
 
@@ -179,17 +180,21 @@ def _fitted_curve_dataarray(circuit_depths, fit_params) -> xr.DataArray:
 
 
 def _standard_rb_reference(node: QualibrationNode, qp_name: str) -> dict:
-    """The 37a Standard RB reference 37b compares against: ``alpha``, ``fidelity``, ``load_id``, ``basis``.
+    """The 37a Standard RB reference 37b compares against: ``alpha``, ``fidelity``, ``load_id``, ``identity``.
 
     A leakage run (any readout or reset) writes the same ``StandardRB*`` as a normal one: the RB decay
-    does not depend on the readout. ``basis`` is ``None`` for a 37a run that predates the basis stamp.
+    does not depend on the readout. ``identity`` is ``None`` for a 37a run that predates the encoding stamps.
     """
     fidelity_dict = node.machine.qubit_pairs[qp_name].macros[node.parameters.operation].fidelity
     return {
         "alpha": fidelity_dict.get("StandardRB_alpha"),
         "fidelity": fidelity_dict.get("StandardRB"),
         "load_id": fidelity_dict.get("StandardRB_load_id"),
-        "basis": fidelity_dict.get("StandardRB_single_qubit_basis"),
+        "identity": stamped_identity(
+            fidelity_dict.get("StandardRB_encoding_version"),
+            fidelity_dict.get("StandardRB_compiler"),
+            fidelity_dict.get("StandardRB_single_qubit_basis"),
+        ),
         "source": "StandardRB_alpha (run 37a_two_qubit_standard_rb first)",
     }
 
@@ -232,7 +237,11 @@ def _try_load_standard_rb_overlay(node: QualibrationNode, qp_name: str) -> dict 
     optional = lambda key: np.asarray(fr[key].values, dtype=float) if key in fr else None  # noqa: E731
 
     return {
-        "single_qubit_basis": ds_fit.attrs.get("rb_single_qubit_basis"),
+        "identity": stamped_identity(
+            ds_fit.attrs.get("rb_encoding_version"),
+            ds_fit.attrs.get("rb_compiler"),
+            ds_fit.attrs.get("rb_single_qubit_basis"),
+        ),
         "circuit_depth": np.asarray(fr.circuit_depth.values, dtype=float),
         "survival": np.asarray(fr.survival_probability.values, dtype=float),
         "survival_stderr": optional("survival_stderr"),
@@ -364,65 +373,77 @@ def fit_srb_pair(da: xr.Dataset, average_gates_per_clifford: float | None) -> xr
     return da.assign(**assign_kwargs)
 
 
-def _reference_basis_usable(node: QualibrationNode, qp_name: str, reference_basis: str | None, what: str) -> bool:
-    """Whether a stored 37a reference may be used by this 37b run: its basis must be stamped and equal.
+def _reference_identity_usable(
+    node: QualibrationNode,
+    qp_name: str,
+    reference_identity: RBIdentity | None,
+    expected: RBIdentity | None,
+    what: str,
+) -> bool:
+    """Whether a stored 37a reference may be used: its encoding identity must be stamped and equal ``expected``.
 
-    A missing stamp (a 37a run before the basis was recorded) and a different basis are both logged
-    and rejected, so the reference is not used.
+    An unstamped reference (a 37a run before the encoding stamps) and one from another encoding are both logged and
+    rejected, so the reference is not used.
     """
-    mode = node.parameters.single_qubit_basis
-    if reference_basis is None:
+    if reference_identity is None:
         node.log(
-            f"Qubit pair {qp_name}: {what} has no single_qubit_basis (legacy 37a run); rejected. "
-            f"Rerun 37a_two_qubit_standard_rb with single_qubit_basis={mode!r}."
+            f"Qubit pair {qp_name}: {what} is unstamped (legacy); rejected. "
+            "Rerun 37a_two_qubit_standard_rb to use it."
         )
         return False
-    if reference_basis != mode:
+    if reference_identity != expected:
         node.log(
-            f"Qubit pair {qp_name}: {what} is {reference_basis} but this run is {mode}; rejected. "
-            f"Rerun 37a_two_qubit_standard_rb with single_qubit_basis={mode!r}."
+            f"Qubit pair {qp_name}: {what} is {describe_identity(reference_identity)} but this run needs "
+            f"{describe_identity(expected)}; rejected. Rerun 37a_two_qubit_standard_rb."
         )
         return False
     return True
 
 
-def require_standard_rb_basis(node: QualibrationNode, qubit_pairs) -> None:
-    """Before acquisition: refuse a 37a reference stored in another single-qubit basis.
+def require_standard_rb_compatible(node: QualibrationNode, qubit_pairs) -> None:
+    """Before acquisition: refuse a 37a reference stored under another encoding.
 
-    A legacy reference with no basis stamp is logged here and rejected again after the fit.
+    An unstamped reference is logged here and rejected again after the fit.
     """
-    mode = node.parameters.single_qubit_basis
     for qp in qubit_pairs:
         reference = _standard_rb_reference(node, qp.name)
         if reference["alpha"] is None:
             continue
-        basis = reference["basis"]
-        if basis is not None and basis != mode:
+        identity = reference["identity"]
+        if identity is not None and identity != CURRENT_IDENTITY:
             raise ValueError(
-                f"Qubit pair {qp.name}: the stored 37a Standard RB reference is in {basis!r}, but this run "
-                f"uses single_qubit_basis={mode!r}. Rerun 37a_two_qubit_standard_rb with "
-                f"single_qubit_basis={mode!r} before 37b."
+                f"Qubit pair {qp.name}: the stored 37a Standard RB reference is {describe_identity(identity)}, but "
+                f"this run needs {describe_identity(CURRENT_IDENTITY)}. Rerun 37a_two_qubit_standard_rb before 37b."
             )
-        if basis is None:
+        if identity is None:
             node.log(
-                f"Qubit pair {qp.name}: the stored 37a reference has no single_qubit_basis (legacy run); "
-                "the interleaved fidelity will be rejected. Rerun 37a to use it."
+                f"Qubit pair {qp.name}: the stored 37a reference is unstamped (legacy run); the interleaved fidelity "
+                "will be rejected. Rerun 37a to use it."
             )
 
 
-def _standard_rb_basis_matches(node: QualibrationNode, qp_name: str, overlay: dict | None) -> bool:
-    """The 37a Standard RB reference basis check: the loaded ``ds_fit`` stamp, else the state key."""
+def _standard_rb_identity_matches(
+    node: QualibrationNode,
+    qp_name: str,
+    overlay: dict | None,
+    identity: RBIdentity | None,
+) -> bool:
+    """The 37a Standard RB reference identity check: the saved ``ds_fit`` stamp if loaded, else the state stamp."""
     reference = _standard_rb_reference(node, qp_name)
     if overlay is None and reference["alpha"] is None:
         return True  # no reference at all: _resolve_irb_reference raises the missing-reference error
-    reference_basis = (overlay or {}).get("single_qubit_basis") or reference["basis"]
-    return _reference_basis_usable(node, qp_name, reference_basis, "37a Standard RB reference")
+    reference_identity = overlay["identity"] if overlay is not None else reference["identity"]
+    return _reference_identity_usable(node, qp_name, reference_identity, identity, "37a Standard RB reference")
 
 
-def fit_irb_pair(da: xr.Dataset, node: QualibrationNode, qp_name: str) -> xr.Dataset:
-    """Fit Interleaved RB survival probability vs circuit depth for one qubit pair."""
+def fit_irb_pair(da: xr.Dataset, node: QualibrationNode, qp_name: str, *, identity: RBIdentity | None) -> xr.Dataset:
+    """Fit Interleaved RB survival probability vs circuit depth for one qubit pair.
+
+    ``identity`` is the encoding of the dataset. The CZ fidelity is computed only against a 37a reference carrying
+    the same identity.
+    """
     overlay = _try_load_standard_rb_overlay(node, qp_name)
-    reference_usable = _standard_rb_basis_matches(node, qp_name, overlay)
+    reference_usable = _standard_rb_identity_matches(node, qp_name, overlay, identity)
     if reference_usable:
         standard_rb_alpha, standard_rb_alpha_stderr, epc_reference = _resolve_irb_reference(node, qp_name, overlay)
     else:
@@ -466,7 +487,7 @@ def fit_irb_pair(da: xr.Dataset, node: QualibrationNode, qp_name: str) -> xr.Dat
             irb = fidelity.IRBFidelity(
                 fidelity=np.nan, fidelity_stderr=None, epc=np.nan, epc_stderr=None, epg=np.nan, epg_stderr=None
             )
-            success, fit_issues = False, (REFERENCE_BASIS_SKIPPED_ISSUE,)
+            success, fit_issues = False, (REFERENCE_IDENTITY_SKIPPED_ISSUE,)
 
     fitted_curve_da = _fitted_curve_dataarray(circuit_depths, fit_params)
 
@@ -540,7 +561,14 @@ _PER_CZ_VARIABLES = {
 }
 
 
-def fit_leakage_pair(da: xr.Dataset, node: QualibrationNode, qp_name: str, *, interleaved: bool) -> xr.Dataset:
+def fit_leakage_pair(
+    da: xr.Dataset,
+    node: QualibrationNode,
+    qp_name: str,
+    *,
+    interleaved: bool,
+    identity: RBIdentity | None,
+) -> xr.Dataset:
     """Fit leaked population vs circuit depth for one qubit pair (``measure_leakage=True``).
 
     ``state`` holds ``3 * control + target`` per shot with each qubit read as g, e or f. Three
@@ -612,18 +640,20 @@ def fit_leakage_pair(da: xr.Dataset, node: QualibrationNode, qp_name: str, *, in
     }
     if interleaved:
         reference = _resolve_leakage_reference(node, qp_name)
-        if reference and not _reference_basis_usable(
-            node, qp_name, reference.get("single_qubit_basis"), "37a leakage reference"
-        ):
-            reference = {}
+        if reference:
+            reference_identity = stamped_identity(
+                reference.get("encoding_version"), reference.get("compiler"), reference.get("single_qubit_basis")
+            )
+            if not _reference_identity_usable(node, qp_name, reference_identity, identity, "37a leakage reference"):
+                reference = {}
         per_cz = leakage_per_gate(fits, [reference.get(series) for series in _LEAKAGE_SERIES])
         assign_kwargs.update({_PER_CZ_VARIABLES[key]: per_series(values) for key, values in per_cz.items()})
         assign_kwargs["leakage_reference_updated_at"] = str(reference.get("updated_at") or "")
         assign_kwargs["leakage_per_cz_note"] = (
             ""
             if reference.get("pair")
-            else f"No usable extras['leakage_per_2q_clifford'] for {qp_name} (missing, legacy, or another "
-            "single_qubit_basis): run 37a_two_qubit_standard_rb with measure_leakage=True in this basis first. "
+            else f"No usable extras['leakage_per_2q_clifford'] for {qp_name} (missing, unstamped, or from another "
+            "encoding): run 37a_two_qubit_standard_rb with measure_leakage=True first. "
             "Only the leakage per interleaved Clifford is reported."
         )
     return da.drop_vars("state").assign(**assign_kwargs)

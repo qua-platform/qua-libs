@@ -16,16 +16,18 @@ from calibration_utils.two_qubit_rb import (  # noqa: E402
     RBMode,
     fit_raw_data,
     leakage_per_cz_entry,
-    leakage_reference_entry,
     validate_leakage_run,
 )
+from calibration_utils.two_qubit_rb.analysis import leakage_reference_for_state  # noqa: E402
 from calibration_utils.two_qubit_rb.fit_utils import _leaked_populations  # noqa: E402
+from calibration_utils.two_qubit_rb.packing import CURRENT_IDENTITY, RB_COMPILER, RB_ENCODING_VERSION  # noqa: E402
 from calibration_utils.common_utils.rb import (  # noqa: E402
     fit_leakage,
     mean_and_stderr_over_sequences,
 )
 
 OPERATION = "cz_unipolar"
+CURRENT_STAMP = {"rb_encoding_version": RB_ENCODING_VERSION, "rb_compiler": RB_COMPILER}
 
 
 def _qubit(name, confusion=None, centers=3):
@@ -46,7 +48,7 @@ def _node(fidelity=None, reset_type="thermal", extras=None):
     node = SimpleNamespace(
         namespace={"qubit_pairs": [pair]},
         machine=machine,
-        parameters=SimpleNamespace(operation=OPERATION, reset_type=reset_type, single_qubit_basis="XZ"),
+        parameters=SimpleNamespace(operation=OPERATION, reset_type=reset_type),
         log=lambda message, **_: logs.append(message),
     )
     return node, logs
@@ -68,6 +70,7 @@ def _dataset(l1_control, l1_target, rng, shots=4000, sequences=8):
             "circuit_depth": depths,
             "sequence": np.arange(sequences),
         },
+        attrs=CURRENT_STAMP,
     )
 
 
@@ -88,9 +91,10 @@ def test_interleaved_run_subtracts_the_stored_reference():
     _, reference = fit_raw_data(
         _dataset(1e-3, 1e-4, np.random.default_rng(4)), reference_node, mode=RBMode.STANDARD, leakage=True
     )
-    entry = leakage_reference_entry(asdict(reference["qA2-qA1"]), "XZ")
-    assert set(entry) == {"pair", "control", "target", "single_qubit_basis", "updated_at"}
-    assert entry["single_qubit_basis"] == "XZ"
+    entry = leakage_reference_for_state(asdict(reference["qA2-qA1"]))
+    assert set(entry) == {"pair", "control", "target", "encoding_version", "compiler", "updated_at"}
+    assert entry["encoding_version"] == RB_ENCODING_VERSION == CURRENT_IDENTITY[0]
+    assert entry["compiler"] == RB_COMPILER
     assert set(entry["control"]) == {"l1", "l1_stderr", "l2", "l2_stderr"}
     node, _ = _node(extras={"leakage_per_2q_clifford": entry})
     _, results = fit_raw_data(
@@ -117,17 +121,20 @@ def test_interleaved_run_without_a_reference_reports_per_clifford_only():
     assert leakage_per_cz_entry(asdict(results["qA2-qA1"])) is None
 
 
-@pytest.mark.parametrize("stamp", [None, "XY"])
-def test_interleaved_run_rejects_a_leakage_reference_not_in_its_basis(stamp):
+@pytest.mark.parametrize(
+    "stamp",
+    [{}, {"encoding_version": 4, "compiler": "virtual_z"}, {"single_qubit_basis": "XY"}],
+    ids=["unstamped", "historical-v4-XZ", "legacy-basis-XY"],
+)
+def test_interleaved_run_rejects_a_leakage_reference_of_another_encoding(stamp):
     reference_node, _ = _node()
     _, reference = fit_raw_data(
         _dataset(1e-3, 1e-4, np.random.default_rng(4)), reference_node, mode=RBMode.STANDARD, leakage=True
     )
-    entry = leakage_reference_entry(asdict(reference["qA2-qA1"]), "XZ")
-    if stamp is None:
-        del entry["single_qubit_basis"]
-    else:
-        entry["single_qubit_basis"] = stamp
+    entry = leakage_reference_for_state(asdict(reference["qA2-qA1"]))
+    entry.pop("encoding_version")
+    entry.pop("compiler")
+    entry.update(stamp)
     node, logs = _node(extras={"leakage_per_2q_clifford": entry})
     _, results = fit_raw_data(
         _dataset(3e-3, 1e-4, np.random.default_rng(5)), node, mode=RBMode.INTERLEAVED, leakage=True
@@ -156,7 +163,12 @@ def test_interleaved_survival_of_a_leakage_run_uses_standard_rb():
     from calibration_utils.two_qubit_rb import RBMode, analysis
 
     # The RB decay does not depend on readout or reset: a leakage 37b compares against StandardRB_alpha.
-    fidelity = {"StandardRB_alpha": 0.97, "StandardRB": 0.977, "StandardRB_single_qubit_basis": "XZ"}
+    fidelity = {
+        "StandardRB_alpha": 0.97,
+        "StandardRB": 0.977,
+        "StandardRB_encoding_version": RB_ENCODING_VERSION,
+        "StandardRB_compiler": RB_COMPILER,
+    }
     node, _ = _node(fidelity)
     node.parameters.measure_leakage = True
     node.parameters.use_input_stream = False
