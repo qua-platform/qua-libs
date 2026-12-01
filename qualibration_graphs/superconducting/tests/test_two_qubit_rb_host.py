@@ -402,8 +402,8 @@ def test_declared_and_streamed_synthetic_identity_two_chunks_partial_batch():
     assert tuple(ds_decl["state"].dims) == DECLARED_RAW_DIMS
     assert ds_stream.attrs["rb_execution_format_version"] == RB_EXECUTION_FORMAT_VERSION
     assert ds_stream.attrs["rb_encoding_version"] == RB_ENCODING_VERSIONS["XY"]
-    assert ds_stream.attrs["rb_raw_acquisition_order"] == list(STREAMED_RAW_DIMS)
-    assert ds_decl.attrs["rb_raw_acquisition_order"] == list(DECLARED_RAW_DIMS)
+    assert ds_stream.attrs["rb_raw_acquisition_order"] == ",".join(STREAMED_RAW_DIMS)
+    assert ds_decl.attrs["rb_raw_acquisition_order"] == ",".join(DECLARED_RAW_DIMS)
 
     proc_s = process_raw_dataset(ds_stream, _node(use_input_stream=True))
     proc_d = process_raw_dataset(ds_decl, _node(use_input_stream=False))
@@ -761,7 +761,17 @@ def test_stamp_records_single_qubit_basis_and_encoding(basis):
     stamped = stamp_execution_format(xr.Dataset(), _node(use_input_stream=False, single_qubit_basis=basis))
     assert stamped.attrs["rb_single_qubit_basis"] == basis
     assert stamped.attrs["rb_encoding_version"] == RB_ENCODING_VERSIONS[basis]
-    assert stamped.attrs["rb_basis_gates"] == list(RB_BASIS_GATES[basis])
+    assert stamped.attrs["rb_basis_gates"] == ",".join(RB_BASIS_GATES[basis])
+
+
+@pytest.mark.parametrize("use_input_stream", [False, True])
+def test_stamped_dataset_round_trips_through_scipy(tmp_path, use_input_stream):
+    ds = xr.Dataset({"fit_alpha": ("qubit_pair", [0.902])})
+    stamped = stamp_execution_format(ds, _node(use_input_stream=use_input_stream))
+    path = tmp_path / "ds_fit.nc"
+    stamped.to_netcdf(path, engine="scipy")
+    with xr.open_dataset(path, engine="scipy") as restored:
+        xr.testing.assert_identical(restored, stamped)
 
 
 def test_summary_counts_virtual_rz_as_non_physical_only_in_xz():

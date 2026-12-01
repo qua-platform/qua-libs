@@ -64,9 +64,9 @@ def stamp_execution_format(ds: xr.Dataset, node: QualibrationNode) -> xr.Dataset
     ds.attrs["rb_execution_format_version"] = RB_EXECUTION_FORMAT_VERSION
     ds.attrs["rb_single_qubit_basis"] = single_qubit_basis
     ds.attrs["rb_encoding_version"] = RB_ENCODING_VERSIONS[single_qubit_basis]
-    ds.attrs["rb_basis_gates"] = list(RB_BASIS_GATES[single_qubit_basis])
-    ds.attrs["rb_raw_acquisition_order"] = list(STREAMED_RAW_DIMS if use_input_stream else DECLARED_RAW_DIMS)
-    ds.attrs["rb_canonical_order"] = list(CANONICAL_ANALYSIS_DIMS)
+    ds.attrs["rb_basis_gates"] = ",".join(RB_BASIS_GATES[single_qubit_basis])
+    ds.attrs["rb_raw_acquisition_order"] = ",".join(STREAMED_RAW_DIMS if use_input_stream else DECLARED_RAW_DIMS)
+    ds.attrs["rb_canonical_order"] = ",".join(CANONICAL_ANALYSIS_DIMS)
     ds.attrs["rb_use_input_stream"] = use_input_stream
     return ds
 
