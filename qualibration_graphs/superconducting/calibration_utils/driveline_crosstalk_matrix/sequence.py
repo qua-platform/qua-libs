@@ -317,9 +317,9 @@ def plan_pairs(qubits, parameters, state_key: str, log_callable=print) -> List[d
                 continue
             mode = pair_mode(detuning, p.min_stark_detuning_mhz * 1e6)
 
-            # Grid centre: 0, or the null -c of the coefficient stored by a previous run
+            # Grid centre: the applied compensation, i.e. 0, or -c of the coefficient stored in the state
             stored = stored_coefficient(source.extras, victim.name, state_key)
-            center = -stored if (p.center == "previous" and stored is not None) else 0j
+            center = -stored if (p.apply_stored_compensation and stored is not None) else 0j
             tone = np.asarray(source.xy.operations[OPERATION].calculate_waveform(), dtype=complex)
 
             r = p.r_max

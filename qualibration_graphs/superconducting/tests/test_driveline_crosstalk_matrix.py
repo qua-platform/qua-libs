@@ -290,6 +290,23 @@ def test_state_matrix_merges_state_and_run():
     assert np.isnan(m["c"][2, 1])
 
 
+@pytest.mark.parametrize("applied", [0j, -C_TRUE * 0.9])
+def test_residual_matrix_is_c_plus_the_applied_compensation(applied):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from calibration_utils.driveline_crosstalk_matrix import plot_crosstalk_matrix, residual_matrix
+
+    ds_fit, fits = fit_raw_data(_dataset(PHASE_MODE, center=complex(applied), scale=60.0), NODE)
+    names = ["qA", "qB", "qC"]
+    m = residual_matrix(ds_fit, names)
+    c = complex(fits["qA-qB"].c_re, fits["qA-qB"].c_im)
+    assert np.isclose(m["c"][1, 0], c + applied) and m["updated"][1, 0]  # [victim qB, source qA]
+    assert np.isnan(m["c"][0, 1]) and not m["stale"].any()
+    fig = plot_crosstalk_matrix(m, names, residual=True)
+    assert "Residual" in fig._suptitle.get_text() and "|residual|" in fig.axes[0].get_title()
+
+
 def test_unmeasurable_pairs_reports_if_limit():
     from calibration_utils.driveline_crosstalk_matrix.sequence import unmeasurable_pairs
 
@@ -357,10 +374,25 @@ def test_plan_pairs_explicit_pairs():
     assert all(len(p["z"]) == 18 and p["r_max"] > 0 for p in pairs)
 
 
+@pytest.mark.parametrize("apply", [False, True])
+def test_plan_pairs_applies_the_stored_compensation_only_when_asked(apply):
+    from calibration_utils.driveline_crosstalk_matrix import Parameters, plan_pairs
+
+    qubits = [_plan_qubit(n, f, f + 100e6) for n, f in (("q1", 5.00e9), ("q2", 5.03e9))]
+    stored = 0.03 * np.exp(1j * 0.7)
+    qubits[0].extras = {"key": {"q2": {"c_re": stored.real, "c_im": stored.imag, "c_err": 0.002}}}
+    params = Parameters(qubits=["q1", "q2"], apply_stored_compensation=apply)
+    pairs = {p["key"]: p for p in plan_pairs(qubits, params, "key", log_callable=lambda msg: None)}
+    # the grid (and its centre point) sits on the stored -c when applied; q2-q1 has nothing stored
+    assert np.isclose(pairs["q1-q2"]["center"], -stored if apply else 0)
+    assert np.isclose(pairs["q1-q2"]["z"][0], -stored if apply else 0)
+    assert pairs["q2-q1"]["center"] == 0
+
+
 @pytest.mark.parametrize(
     "mode, center",
     [(PHASE_MODE, 0j), (PHASE_MODE, -C_TRUE * 0.9), (POPULATION_MODE, 0j)],
-    ids=["zero", "previous", "pop"],
+    ids=["zero", "compensated", "pop"],
 )
 def test_plot_pair_fits_draws_the_map_around_minus_c(mode, center):
     import matplotlib
@@ -372,15 +404,31 @@ def test_plot_pair_fits_draws_the_map_around_minus_c(mode, center):
     ds_fit, fits = fit_raw_data(ds, NODE)
     fig = plot_pair_fits(ds_fit)
     ax = fig.axes[0]
-    assert "|c| =" in ax.get_title() and "arg c" in ax.get_title()
-    # the red x sits at -c, inside the plotted (measured) region
+    compensated = center != 0
+    assert ("residual" if compensated else "leak |c|") in ax.get_title()
+    assert ("total c" in ax.get_title()) == compensated
+    # axes relative to the applied compensation: the red x sits at -(c + applied), inside the plotted region
     cross = [line for line in ax.get_lines() if line.get_marker() == "x"][0]
-    c = complex(fits["qA-qB"].c_re, fits["qA-qB"].c_im)
-    assert np.allclose([cross.get_xdata()[0], cross.get_ydata()[0]], [-c.real, -c.imag])
+    residual = complex(fits["qA-qB"].c_re, fits["qA-qB"].c_im) + complex(center)
+    assert np.allclose([cross.get_xdata()[0], cross.get_ydata()[0]], [-residual.real, -residual.imag])
     x0, x1 = ax.get_xlim()
-    assert x0 < -c.real < x1
+    assert x0 < -residual.real < x1
     # the 17 measured points, coloured on the map's scale
     assert ax.collections and len(ax.collections[-1].get_offsets()) == 17
+
+
+def test_plot_pair_fits_greys_out_a_failed_fit():
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from calibration_utils.driveline_crosstalk_matrix.plotting import plot_pair_fits
+
+    ds_fit, _ = fit_raw_data(_dataset(PHASE_MODE, scale=60.0), NODE)
+    ds_fit["success"] = ("qubit_pair", [False])
+    ax = plot_pair_fits(ds_fit).axes[0]
+    assert "fit failed" in ax.get_title()
+    assert not [line for line in ax.get_lines() if line.get_marker() == "x"]
+    assert len(ax.collections[-1].get_offsets()) == 17  # the measured points are still shown
 
 
 def test_old_datasets_are_renamed_before_the_fit():

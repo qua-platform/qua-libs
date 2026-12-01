@@ -159,7 +159,7 @@ def analyse_pair(ds_pair: xr.Dataset) -> Tuple[CrosstalkFit, np.ndarray, np.ndar
     if abs(-fit["c"] - center) > 1.5 * r_max:
         reasons.append(
             f"null at {abs(-fit['c'] - center):.3f} from the grid centre, beyond 1.5 r_max (r_max={r_max}): "
-            "re-run with center='previous' or a larger r_max"
+            "re-run with a larger r_max, or with apply_stored_compensation=True if a good c is stored"
         )
     if mode == PHASE_MODE and np.max(np.abs(obs - np.min(obs))) > MAX_PHASE_RAD:
         reasons.append(f"Ramsey phase spread above {MAX_PHASE_RAD:.2f} rad (risk of phase wrap)")
@@ -251,6 +251,36 @@ def matrix_names(machine_qubits, selected: List[str], key: str) -> List[str]:
             names.add(name)
             names.update(entries.keys())
     return [name for name in machine_qubits.keys() if name in names]
+
+
+def residual_matrix(ds_fit: xr.Dataset, names: List[str]) -> dict:
+    """The residual crosstalk c + applied[victim, source] measured by this run, on top of the applied compensation
+    (applied = 0 without apply_stored_compensation, so the residual is then c itself).
+
+    Returns the arrays (victim, source) of state_matrix: c (the residual, NaN where not measured or failed), c_err,
+    stale (always False), updated (fit passed) and failed (fit did not pass)."""
+    n = len(names)
+    matrix = {
+        "c": np.full((n, n), np.nan, dtype=complex),
+        "c_err": np.full((n, n), np.nan),
+        "stale": np.zeros((n, n), dtype=bool),
+        "updated": np.zeros((n, n), dtype=bool),
+        "failed": np.zeros((n, n), dtype=bool),
+    }
+    for pair in ds_fit.qubit_pair.values:
+        fit = ds_fit.sel(qubit_pair=pair)
+        source, victim = str(fit.source_qubit.values), str(fit.victim_qubit.values)
+        if source not in names or victim not in names:
+            continue
+        j, i = names.index(victim), names.index(source)
+        if bool(fit.success):
+            applied = complex(fit.center_re, fit.center_im) if "center_re" in fit else 0j
+            matrix["c"][j, i] = complex(fit.c_re, fit.c_im) + applied
+            matrix["c_err"][j, i] = float(fit.c_err)
+            matrix["updated"][j, i] = True
+        else:
+            matrix["failed"][j, i] = True
+    return matrix
 
 
 def state_matrix(machine_qubits, names: List[str], key: str, fits: Optional[Dict[str, CrosstalkFit]] = None) -> dict:

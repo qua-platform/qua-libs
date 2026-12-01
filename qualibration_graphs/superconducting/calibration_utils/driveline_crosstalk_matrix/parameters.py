@@ -1,4 +1,4 @@
-from typing import List, Literal, Optional
+from typing import List, Optional
 
 from pydantic import Field
 from qualibrate import NodeParameters
@@ -17,8 +17,10 @@ class NodeSpecificParameters(RunnableParameters):
     """Radius of the complex tone grid, in units of the source pulse amplitude; the grid must contain the null -c.
     The starting radius of every pair: it is adapted to the strength of the source pulse and of the victim line, unless
     train_pulses is set. Default is 0.2."""
-    center: Literal["zero", "previous"] = "zero"
-    """Grid centre: 0, or -c of the coefficient stored by a previous run (to refine it). Default is 'zero'."""
+    apply_stored_compensation: bool = False
+    """Play the compensation stored in the state (-c times the source pulse on the victim line) during the source's
+    gates and measure the residual crosstalk on top of it; the stored c is then corrected by the residual. Pairs with
+    nothing stored are measured without compensation. Default is False."""
     train_pulses: Optional[int] = Field(default=None, ge=2)
     """Number of x180 of the source qubit in the train, with the grid radius fixed at r_max (debugging). If None, the
     train length and the radius are chosen per pair so that the largest expected signal is about 1 rad.

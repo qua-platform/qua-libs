@@ -26,6 +26,7 @@ from calibration_utils.driveline_crosstalk_matrix import (
     plan_pairs,
     plot_pair_fits,
     plot_crosstalk_matrix,
+    residual_matrix,
     state_matrix,
     unmeasurable_pairs,
     upgrade_names,
@@ -61,6 +62,10 @@ arg c the direction from the bottom to z = 0. The error of c follows from the sh
 offsets (ZZ, detuning, readout) only change e. N is even, so that the source qubit ends in |0>; r_max and N are
 adapted per pair so that the largest signal is about 1 rad (the Ramsey phase does not wrap over the grid).
 
+With apply_stored_compensation, the victim line plays the stored -c during the source's gates (the 17 settings are
+centred on it): the fit then measures the residual crosstalk on top of the compensation, about 0 when it works, and
+the stored c is corrected by it.
+
 The pairs given by pairs ("source-victim"; if None, all pairs among the selected qubits) are measured one after the
 other in a single QUA program. Pairs with |f_source - victim LO| > 400 MHz, that share an output port, or whose
 f_source is within min_stark_detuning_mhz of the victim's 1-2 transition are skipped. The tone is a temporary
@@ -68,13 +73,16 @@ operation on the victim's xy channel, played after switching it to the source fr
 keep_phase=False, for the Ramsey pulses); it is removed at the end.
 
 Figures:
-    - pair_fits: per pair, the response over the measured region of the complex plane of z (Ramsey:
-      S = (1 + cos(Ramsey phase - phase at -c)) / 2, as in Nuerbolati et al., arXiv:2204.02946, Fig. 2(b);
+    - pair_fits: per pair, the residual crosstalk on top of the applied compensation (none, or the stored -c with
+      apply_stored_compensation): the response over the extra tone u = z - applied (Ramsey:
+      S = (1 + cos(Ramsey phase - phase at the null)) / 2, as in Nuerbolati et al., arXiv:2204.02946, Fig. 2(b);
       population: P_e). Circles: measured points; background and white lines: the fit, whose lines of equal response
-      are circles around -c (red x, +/- 1 sigma). Title: |c|, arg c and the angle of
-      the correction -c (if |c| > 2 sigma).
-    - crosstalk_matrix (and crosstalk_matrix_state): |c| and the phase of c as stored in the state, with this run's
-      pairs outlined (green: updated, red: failed).
+      are circles around the null (red x, +/- 1 sigma). Black +: the applied compensation; the null on the + means no
+      crosstalk is left. Title: the residual leak and, when compensation is applied, the total c stored in the state.
+    - residual_crosstalk_matrix: the residual crosstalk measured by this run over its qubits, on top of the applied
+      compensation (nothing applied: the residual is c; compensation applied: about 0 when it works).
+    - crosstalk_matrix_quam_state: the total c stored in the QUAM state after this run, over every qubit with a stored
+      entry (the compensation to play is -c), with this run's pairs outlined (green: updated, red: failed).
 
 Prerequisites:
     - Having calibrated the readout (nodes 02a, 02b and/or 02c) and the IQ blobs (node 07).
@@ -87,9 +95,7 @@ State update:
       "updated"}, with frequency_hz the source frequency. To compensate, the victim line plays -c times the source
       pulse at the source frequency, with the same victim LO. The entry is stale when the victim LO changes or the
       source frequency moves.
-    - Entries of pairs not measured, or whose fit failed, are kept. The crosstalk matrix figures show the matrix
-      stored in the state over the qubits of this run and over every qubit of the state, with this run's pairs
-      outlined.
+    - Entries of pairs not measured, or whose fit failed, are kept (see crosstalk_matrix_quam_state).
 """
 
 STATE_KEY = "drive_crosstalk_complex"
@@ -269,20 +275,26 @@ def analyse_data(node: QualibrationNode[Parameters, Quam]):
 # %% {Plot_data}
 @node.run_action(skip_if=node.parameters.simulate)
 def plot_data(node: QualibrationNode[Parameters, Quam]):
-    """Plot the fit of every pair (amplitude and angle of c) and the crosstalk matrix as the state holds it, with
-    this run's pairs outlined: over the qubits of this run, and over every qubit of the state when that is larger."""
-    qubits, fits = node.machine.qubits, node.namespace["fits"]
+    """Plot the fit of every pair, the residual crosstalk matrix of this run (on top of the applied compensation) and
+    the total crosstalk matrix of the QUAM state after this run, with this run's pairs outlined."""
+    qubits, fits, ds_fit = node.machine.qubits, node.namespace["fits"], node.results["ds_fit"]
     measured = {name for fit in fits.values() for name in (fit.source_qubit, fit.victim_qubit)}
-    figures = {"pair_fits": plot_pair_fits(node.results["ds_fit"])}
     run_names = [name for name in qubits.keys() if name in measured]
     state_names = matrix_names(qubits, run_names, STATE_KEY)
-    for label, names in (("crosstalk_matrix", run_names), ("crosstalk_matrix_state", state_names)):
-        if label == "crosstalk_matrix_state" and names == run_names:
-            continue
-        matrix = state_matrix(qubits, names, STATE_KEY, fits)
-        unmeasurable = unmeasurable_pairs([qubits[name] for name in names], node.parameters)
-        figures[label] = plot_crosstalk_matrix(matrix, names, unmeasurable)
-    node.results["figures"] = figures
+    node.results["figures"] = {
+        "pair_fits": plot_pair_fits(ds_fit),
+        "residual_crosstalk_matrix": plot_crosstalk_matrix(
+            residual_matrix(ds_fit, run_names),
+            run_names,
+            unmeasurable_pairs([qubits[name] for name in run_names], node.parameters),
+            residual=True,
+        ),
+        "crosstalk_matrix_quam_state": plot_crosstalk_matrix(
+            state_matrix(qubits, state_names, STATE_KEY, fits),
+            state_names,
+            unmeasurable_pairs([qubits[name] for name in state_names], node.parameters),
+        ),
+    }
     plt.show()
 
 

@@ -7,6 +7,7 @@ from .analysis import (
     fit_raw_data,
     log_fitted_results,
     matrix_names,
+    residual_matrix,
     state_matrix,
     upgrade_names,
 )
@@ -22,6 +23,7 @@ __all__ = [
     "fit_raw_data",
     "log_fitted_results",
     "matrix_names",
+    "residual_matrix",
     "state_matrix",
     "upgrade_names",
     "OPERATION",
