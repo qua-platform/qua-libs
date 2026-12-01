@@ -41,8 +41,6 @@ class NodeSpecificParameters(RunnableParameters):
     """The maximum voltage for the compensation pulse. Default is 0.05V."""
     plot_points: bool = False
     """Plot the existing points saved in the VirtualGateSet. Default is False."""
-    perform_edge_analysis: bool = False
-    """Perform edge analysis on the data. Default is False."""
     per_line_wait: int = 0
     """The wait time at the start of each line, in order to allow the electrostatics to settle. Default is 0ns."""
     spiral_use_precomputed_scan: bool = False

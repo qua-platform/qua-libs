@@ -15,16 +15,9 @@ from .plotting import (
     plot_individual_raw_amplitude,
     plot_individual_raw_phase,
     overlay_voltage_points,
-    plot_change_point_overlays,
-    plot_line_fit_overlays,
 )
 from .analysis import (
-    analyse_raw_data,
     process_raw_dataset,
-    fit_raw_data,
-    fit_individual_raw_data,
-    log_fitted_results,
-    FitParameters,
 )
 
 from .scan_modes import (
@@ -45,14 +38,7 @@ __all__ = [
     "plot_individual_raw_amplitude",
     "plot_individual_raw_phase",
     "overlay_voltage_points",
-    "plot_change_point_overlays",
-    "plot_line_fit_overlays",
-    "analyse_raw_data",
     "process_raw_dataset",
-    "fit_raw_data",
-    "fit_individual_raw_data",
-    "log_fitted_results",
-    "FitParameters",
     "ScanMode",
     "RasterScan",
     "SwitchRasterScan",

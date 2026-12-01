@@ -11,9 +11,7 @@ from qualang_tools.results import progress_counter
 from qualibrate.core import QualibrationNode
 from quam_config import Quam
 from calibration_utils.charge_stability_opx import (
-    analyse_raw_data,
     plot_all,
-    process_raw_dataset,
 )
 from calibration_utils.charge_stability_external_dac import (
     Parameters,
@@ -23,7 +21,6 @@ from calibration_utils.charge_stability_external_dac import (
 from qualibration_libs.runtime import simulate_and_plot
 from qualibration_libs.data import XarrayDataFetcher
 from calibration_utils.common_utils.experiment import get_sensors
-
 
 # %% {Node initialization}
 description = """
@@ -48,19 +45,10 @@ Prerequisites:
 
 Datasets:
     - ``ds_raw``: untouched I/Q fetched from the OPX (never modified after acquisition).
-    - ``ds_fit``: processed maps plus edge-analysis outputs (when ``perform_edge_analysis=True``).
-      Used by ``plot_data`` when edge analysis is enabled.
-
-Results (``node.results["fit_results"][<sensor>]``, when ``perform_edge_analysis=True``):
-    - ``success``: whether edge detection and line fitting completed.
-    - ``segments``: fitted charge-transition line segments.
-    - ``intersections``: detected triple-point locations.
 
 Figures (``node.results["figures"]``):
     - ``"amplitude"``: |I + iQ| heatmap vs (x_volts, y_volts) for each sensor.
     - ``"phase"``: IQ phase heatmap vs (x_volts, y_volts) for each sensor.
-    - ``"<sensor>_change_points"``: change-point overlays (when edge analysis enabled).
-    - ``"<sensor>_line_fits"``: fitted transition lines (when edge analysis enabled).
 
 State update:
     - None (diagnostic map; use VirtualGateSet voltage points or downstream nodes to set bias).
@@ -328,18 +316,6 @@ def load_data(node: QualibrationNode[Parameters, Quam]):
     node.namespace["sensors"] = get_sensors(node)
 
 
-# %% {Analyse_data}
-@node.run_action(skip_if=node.parameters.simulate or not node.parameters.perform_edge_analysis)
-def analyse_data(node: QualibrationNode[Parameters, Quam]):
-    """Process ``ds_raw``, fit the edge data, and store processed data plus fit outputs in ``ds_fit``."""
-    ds_processed = process_raw_dataset(node.results["ds_raw"].copy(deep=True), node)
-    (
-        node.results["ds_fit"],
-        node.results["fit_results"],
-        node.outcomes,
-    ) = analyse_raw_data(ds_processed, node, log_callable=node.log)
-
-
 # %% {Plot_data}
 @node.run_action(skip_if=node.parameters.simulate)
 def plot_data(node: QualibrationNode[Parameters, Quam]):
@@ -359,9 +335,6 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
     node.results["figures"] = plot_all(
         node.results["ds_raw"],
         node.namespace["sensors"],
-        ds_fit=node.results.get("ds_fit"),
-        fit_results=node.results.get("fit_results"),
-        perform_edge_analysis=node.parameters.perform_edge_analysis,
         **point_kwargs,
     )
     if not node.modes.external:
