@@ -16,7 +16,14 @@ from qualang_tools.units import unit
 from qualibrate import QualibrationNode
 from quam_config import Quam
 
+from .gate_mapping import (
+    CZ_OPCODE,
+    N_PHASE_FOLDED_SLOTS,
+    PHASE_FOLDED_QUA_PULSES,
+    PHASE_FOLDED_SLOTS,
+)
 from .packing import (
+    PHASE_FOLDED_PAD_VALUE,
     SingleQubitBasis,
     build_packed_depth_chunks,
     flatten_padded_chunks,
@@ -308,6 +315,58 @@ def play_gate(
             for qp in qubit_pair.values():
                 qp.qubit_control.wait(4)
                 qp.qubit_target.wait(4)
+
+
+# Phase-folded dispatcher (Node C). The legacy play_gate above keeps the 0-37 table until Node D cuts over.
+PHASE_FOLDED_INPUT_STREAM_PAD_VALUE = PHASE_FOLDED_PAD_VALUE
+PHASE_FOLDED_XY_OPERATIONS = tuple(PHASE_FOLDED_QUA_PULSES.values())
+
+
+class XYOperationsUnavailable(RuntimeError):
+    """A calibrated phase-folded XY operation is missing on a qubit of the pair."""
+
+
+def preflight_xy_operations(qubit_pair) -> None:
+    """Require all six phase-folded XY operations on both qubits of every pair before acquisition."""
+    for qp in _iter_qubit_pairs(qubit_pair):
+        pair_label = str(getattr(qp, "name", qp))
+        for role, qubit in (("control", qp.qubit_control), ("target", qp.qubit_target)):
+            missing = [op for op in PHASE_FOLDED_XY_OPERATIONS if op not in qubit.xy.operations]
+            if missing:
+                raise XYOperationsUnavailable(
+                    f"Qubit pair {pair_label} {role} xy is missing calibrated operations {missing}; "
+                    f"phase-folded RB needs all of {list(PHASE_FOLDED_XY_OPERATIONS)} on both qubits."
+                )
+
+
+def play_phase_folded_gate(gate: QuaVariable, qubit_pair, cz_operation: str = "cz_unipolar"):
+    """Play one phase-folded layer (opcodes 0-49) with no readout, reset or explicit align.
+
+    Opcode 0 is a deliberate timed idle: ``wait(4)`` on both qubits. Pair opcodes ``7 * control + target`` play one
+    calibrated XY pulse per non-identity slot, so a one-sided layer leaves the other qubit's XY untouched. Opcode 49 is
+    the isolated CZ macro with ``align_elements=False`` followed by ``wait(4)`` on both XY elements. Callers own
+    readout, reset and frame cleanup outside this switch.
+    """
+    preflight_cz_align_elements(qubit_pair, cz_operation)
+    with switch_(gate, unsafe=True):
+        with case_(0):
+            for qp in qubit_pair.values():
+                qp.qubit_control.wait(4)
+                qp.qubit_target.wait(4)
+        for opcode in range(1, CZ_OPCODE):
+            control_pulse = PHASE_FOLDED_QUA_PULSES.get(PHASE_FOLDED_SLOTS[opcode // N_PHASE_FOLDED_SLOTS])
+            target_pulse = PHASE_FOLDED_QUA_PULSES.get(PHASE_FOLDED_SLOTS[opcode % N_PHASE_FOLDED_SLOTS])
+            with case_(opcode):
+                for qp in qubit_pair.values():
+                    if control_pulse is not None:
+                        qp.qubit_control.xy.play(control_pulse)
+                    if target_pulse is not None:
+                        qp.qubit_target.xy.play(target_pulse)
+        with case_(CZ_OPCODE):
+            for qp in qubit_pair.values():
+                qp.macros[cz_operation].apply(align_elements=False)
+                qp.qubit_control.xy.wait(4)
+                qp.qubit_target.xy.wait(4)
 
 
 def readout_save_and_reset(
