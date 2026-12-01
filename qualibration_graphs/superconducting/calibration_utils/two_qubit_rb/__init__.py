@@ -9,11 +9,7 @@ from .analysis import (
     process_raw_dataset,
     stamp_execution_format,
 )
-from .circuit_utils import (
-    circuit_to_layer_ints,
-    log_depth_summary,
-    summarize_transpiled_depth,
-)
+from .circuit_utils import fold_xz_circuit, log_depth_summary, lower_xz_circuit_to_opcodes
 from .parameters import Parameters, build_sweep_axes, rb_progress_total, validate_leakage_run
 from .plotting import plot_leakage, plot_raw_data_with_fit
 from .qua_utils import QuaProgramHandler
@@ -21,7 +17,6 @@ from .rb_cache import cache_key, save, try_load, try_load_legacy_statistics, try
 from .rb_utils import InterleavedRB, StandardRB
 from .reporting import (
     leakage_per_cz_entry,
-    leakage_reference_entry,
     log_irb_results,
     log_leakage_results,
     log_srb_results,
@@ -41,15 +36,14 @@ __all__ = [
     "log_srb_results",
     "log_irb_results",
     "log_leakage_results",
-    "leakage_reference_entry",
     "leakage_per_cz_entry",
     "RBMode",
     "plot_raw_data_with_fit",
     "plot_leakage",
     "StandardRB",
     "InterleavedRB",
-    "circuit_to_layer_ints",
-    "summarize_transpiled_depth",
+    "fold_xz_circuit",
+    "lower_xz_circuit_to_opcodes",
     "log_depth_summary",
     "QuaProgramHandler",
     "cache_key",

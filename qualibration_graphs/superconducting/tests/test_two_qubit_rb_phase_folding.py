@@ -1,8 +1,10 @@
-"""Phase-folding compiler checks. Emitted opcodes are decoded with matrices written out in this file."""
+"""Phase-folding compiler checks. Emitted opcodes are decoded with matrices written out in this file. Also covers
+seeded randomization (identical Clifford draws, one seed per Clifford) and the calibrated XY pulse and CZ budget."""
 
 from __future__ import annotations
 
 import sys
+from collections import Counter
 from itertools import product
 from pathlib import Path
 
@@ -15,6 +17,7 @@ from qiskit_experiments.library.randomized_benchmarking.clifford_utils import Cl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import calibration_utils.two_qubit_rb.rb_utils as rb_utils  # noqa: E402
 from calibration_utils.two_qubit_rb.circuit_utils import (  # noqa: E402
     CZ_OPCODE,
     PHASE_FOLDED_SLOTS,
@@ -23,7 +26,8 @@ from calibration_utils.two_qubit_rb.circuit_utils import (  # noqa: E402
     lower_xz_circuit_to_opcodes,
     opcodes_to_events,
 )
-from calibration_utils.two_qubit_rb.rb_utils import InterleavedRB, StandardRB  # noqa: E402
+from calibration_utils.two_qubit_rb.gate_mapping import N_PHASE_FOLDED_SLOTS  # noqa: E402
+from calibration_utils.two_qubit_rb.rb_utils import InterleavedRB, StandardRB, lower_transpiled_depth  # noqa: E402
 
 BASIS = ["cz", "rz", "sx", "x"]
 SLOTS = ("I", "X90", "Y90", "-X90", "-Y90", "X180", "Y180")
@@ -355,3 +359,69 @@ def test_exhaustive_two_qubit_cliffords():
         for index, (source, circuit) in enumerate(zip(sources, transpiled, strict=True)):
             assert Operator(circuit).equiv(Operator(source)), f"Clifford {start + index}"
             _assert_folds(circuit)
+
+
+# ------------------------------------------------------------------ randomization and pulse budget
+
+BUDGET_DEPTHS = [0, 1, 2, 4, 8, 16]
+BUDGET_N_PER_DEPTH = 40
+BUDGET_SEED = 596
+CALIBRATED_XY_PULSES = {"X90", "Y90", "-X90", "-Y90", "X180", "Y180"}
+REAL_RANDOM_CLIFFORD = rb_utils.random_clifford
+
+
+def _record_random_cliffords(monkeypatch, build):
+    """Build one RB object while recording every ``(seed, Clifford)`` that ``rb_utils`` draws, in draw order."""
+    drawn = []
+
+    def recording_random_clifford(num_qubits, seed=None):
+        clifford = REAL_RANDOM_CLIFFORD(num_qubits, seed)
+        drawn.append((seed, clifford))
+        return clifford
+
+    monkeypatch.setattr(rb_utils, "random_clifford", recording_random_clifford)
+    return build(), drawn
+
+
+def test_standard_and_interleaved_draw_the_same_seeded_cliffords(monkeypatch):
+    n_random = sum(BUDGET_DEPTHS) * BUDGET_N_PER_DEPTH
+    srb, srb_draws = _record_random_cliffords(
+        monkeypatch,
+        lambda: StandardRB(BUDGET_DEPTHS, BUDGET_N_PER_DEPTH, seed=BUDGET_SEED, show_progress=False),
+    )
+    irb, irb_draws = _record_random_cliffords(
+        monkeypatch,
+        lambda: InterleavedRB("cz", BUDGET_DEPTHS, BUDGET_N_PER_DEPTH, seed=BUDGET_SEED, show_progress=False),
+    )
+    seeds = [seed for seed, _ in srb_draws]
+    assert seeds == list(range(BUDGET_SEED, BUDGET_SEED + n_random))  # one consecutive seed per random Clifford
+    assert len(set(seeds)) == len(seeds)  # no rolling seed reused across depths or circuits
+    assert [seed for seed, _ in irb_draws] == seeds
+    assert all(a == b for (_, a), (_, b) in zip(srb_draws, irb_draws, strict=True))
+    assert srb.rolling_seed == irb.rolling_seed == BUDGET_SEED + n_random
+
+
+def test_seeded_batch_emits_all_six_xy_pulses_and_the_cz_budget():
+    srb = StandardRB(BUDGET_DEPTHS, BUDGET_N_PER_DEPTH, seed=BUDGET_SEED, show_progress=False)
+    irb = InterleavedRB("cz", BUDGET_DEPTHS, BUDGET_N_PER_DEPTH, seed=BUDGET_SEED, show_progress=False)
+    n_random = sum(BUDGET_DEPTHS) * BUDGET_N_PER_DEPTH
+    n_blocks = (sum(BUDGET_DEPTHS) + len(BUDGET_DEPTHS)) * BUDGET_N_PER_DEPTH  # each circuit: its Cliffords + inverse
+    n_interleaved = sum(qc.count_ops().get("cz", 0) for depth in BUDGET_DEPTHS for qc in irb.circuits[depth])
+    assert n_interleaved == n_random  # exactly one interleaved CZ per random Clifford
+
+    cz_totals = {}
+    for label, rb in (("srb", srb), ("irb", irb)):
+        pulses, cz_totals[label] = Counter(), 0
+        for depth in BUDGET_DEPTHS:
+            lowered, summary = lower_transpiled_depth(depth, rb.transpiled_circuits[depth], log_callable=lambda _: None)
+            cz_totals[label] += summary["total_cz_gates"]
+            for opcodes in lowered:
+                for opcode in opcodes:
+                    if opcode != CZ_OPCODE:
+                        slots = divmod(opcode, N_PHASE_FOLDED_SLOTS)
+                        pulses.update(PHASE_FOLDED_SLOTS[slot] for slot in slots if slot)
+        assert CALIBRATED_XY_PULSES <= set(pulses), label  # every calibrated XY pulse is emitted
+
+    assert 1.4 <= cz_totals["srb"] / n_blocks <= 1.6  # ~1.5 CZ per 2Q Clifford, the uniform-Clifford average
+    assert 1.4 <= (cz_totals["irb"] - n_interleaved) / n_blocks <= 1.6  # interleaving leaves the decomposition alone
+    assert 0.9 <= (cz_totals["irb"] - cz_totals["srb"]) / n_random <= 1.1  # and adds one CZ per random Clifford

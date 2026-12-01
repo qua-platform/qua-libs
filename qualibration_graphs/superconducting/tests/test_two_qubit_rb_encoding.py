@@ -1,7 +1,9 @@
 """Encoding checks for the phase-folded two-qubit RB alphabet (7x7 slot pairs plus CZ, opcodes 0-49).
 
-Covers the shared opcode table, length-delimited packing and split-depth chunks, the XY preflight, and the QUA that
-``play_phase_folded_gate`` traces for all 50 cases. Readout is never generated inside the switch.
+Covers the shared opcode table and the deleted 0-37 surface, length-delimited packing and split-depth chunks, the XY
+preflight, the packet-to-unitary check (declared and forced multi-chunk streams), and the QUA that
+``play_phase_folded_gate`` traces for all 50 cases. Readout is never generated inside the switch, and the declared and streamed programs
+share one initial reset.
 """
 
 from __future__ import annotations
@@ -12,13 +14,19 @@ from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from qm import generate_qua_script
-from qm.qua import align, declare, play, program, wait
+from qm.qua import align, assign, declare, play, program, wait
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import calibration_utils.two_qubit_rb as two_qubit_rb  # noqa: E402
+import calibration_utils.two_qubit_rb.circuit_utils as circuit_utils  # noqa: E402
+import calibration_utils.two_qubit_rb.gate_mapping as gate_mapping  # noqa: E402
 import calibration_utils.two_qubit_rb.qua_utils as qua_utils  # noqa: E402
+import calibration_utils.two_qubit_rb.reporting as reporting  # noqa: E402
+from calibration_utils.two_qubit_rb.circuit_utils import lower_xz_circuit_to_opcodes  # noqa: E402
 from calibration_utils.two_qubit_rb.gate_mapping import (  # noqa: E402
     CZ_OPCODE,
     N_PHASE_FOLDED_SLOTS,
@@ -26,9 +34,12 @@ from calibration_utils.two_qubit_rb.gate_mapping import (  # noqa: E402
     PHASE_FOLDED_SLOTS,
     decode_phase_folded_opcode,
     encode_phase_folded_event,
+    format_circuit,
     phase_folded_gate_mapping,
     phase_folded_layer_label,
+    print_circuit,
 )
+from calibration_utils.two_qubit_rb.rb_utils import InterleavedRB, StandardRB  # noqa: E402
 from calibration_utils.two_qubit_rb.packing import (  # noqa: E402
     PHASE_FOLDED_MAX_OPCODE,
     PHASE_FOLDED_MIN_OPCODE,
@@ -465,3 +476,204 @@ def test_play_phase_folded_gate_refuses_cz_macro_that_swallows_align_kwarg():
         gate = declare(int)
         with pytest.raises(qua_utils.CzAlignElementsUnavailable):
             qua_utils.play_phase_folded_gate(gate, _traced_pair(macro=_LegacyCZMacro()))
+
+
+# ----------------------------------------------------------------------------- legacy 0-37 surface and printing
+
+
+@pytest.mark.parametrize(
+    "module, name",
+    [
+        (gate_mapping, "IDLE_SLOT"),
+        (gate_mapping, "N_SLOTS"),
+        (gate_mapping, "SLOT_NAMES"),
+        (gate_mapping, "TWO_QUBIT_LABELS"),
+        (gate_mapping, "_layer_label"),
+        (gate_mapping, "gate_mapping"),
+        (gate_mapping, "layer_label"),
+        (circuit_utils, "SINGLE_QUBIT_GATE_MAPS"),
+        (circuit_utils, "TWO_QUBIT_GATE_MAP"),
+        (circuit_utils, "VIRTUAL_1Q_GATE_NAMES"),
+        (circuit_utils, "IDLE_QUBIT_GATE"),
+        (circuit_utils, "EMPTY_LAYER"),
+        (circuit_utils, "get_gate_name"),
+        (circuit_utils, "get_layer_integer"),
+        (circuit_utils, "circuit_to_layer_ints"),
+        (circuit_utils, "summarize_transpiled_depth"),
+        (reporting, "leakage_reference_entry"),
+    ],
+)
+def test_legacy_zero_to_37_surface_is_deleted(module, name):
+    assert not hasattr(module, name)
+
+
+def test_package_exports_drop_the_legacy_names():
+    assert {"fold_xz_circuit", "lower_xz_circuit_to_opcodes"} <= set(two_qubit_rb.__all__)
+    legacy = {"circuit_to_layer_ints", "summarize_transpiled_depth", "leakage_reference_entry"}
+    assert not legacy & set(two_qubit_rb.__all__)
+
+
+def test_format_and_print_label_opcodes_from_the_phase_folded_table():
+    assert format_circuit([0, 7, 49], include_index=False) == (
+        "[ 0] Timed idle_2q (wait(4) both qubits)\n[ 7] X90(control)\n[49] CZ gate"
+    )
+    assert format_circuit([38]) == "   0: [38] X180(control) + -X90(target)"
+    lines: list[str] = []
+    print_circuit([49], header="circuit", log_callable=lines.append)
+    assert lines == ["circuit", "   0: [49] CZ gate"]
+
+
+# ----------------------------------------------------------------------------- packet-to-unitary, end to end
+
+
+def _rx(theta: float) -> np.ndarray:
+    c, s = np.cos(theta / 2), np.sin(theta / 2)
+    return np.array([[c, -1j * s], [-1j * s, c]])
+
+
+def _ry(theta: float) -> np.ndarray:
+    c, s = np.cos(theta / 2), np.sin(theta / 2)
+    return np.array([[c, -s], [s, c]], dtype=complex)
+
+
+def _rz(theta: float) -> np.ndarray:
+    return np.diag([np.exp(-0.5j * theta), np.exp(0.5j * theta)])
+
+
+PULSE_UNITARY = {
+    "I": np.eye(2, dtype=complex),
+    "X90": _rx(np.pi / 2),
+    "Y90": _ry(np.pi / 2),
+    "-X90": _rx(-np.pi / 2),
+    "-Y90": _ry(-np.pi / 2),
+    "X180": _rx(np.pi),
+    "Y180": _ry(np.pi),
+}
+FRAME_UNITARY = [_rz(k * np.pi / 2) for k in range(4)]
+CZ_UNITARY = np.diag([1, 1, 1, -1]).astype(complex)
+
+
+def _same_up_to_phase(a: np.ndarray, b: np.ndarray) -> bool:
+    return bool(abs(abs(np.trace(a.conj().T @ b)) - a.shape[0]) < 1e-9)
+
+
+def _emitted_unitary(opcodes: list[int]) -> np.ndarray:
+    """Multiply the emitted pulses and CZs in time order. Wire 0 (control) is the least significant Kronecker factor."""
+    unitary = np.eye(4, dtype=complex)
+    for opcode in opcodes:
+        if opcode == CZ_OPCODE:
+            step = CZ_UNITARY
+        else:
+            control, target = divmod(opcode, N_PHASE_FOLDED_SLOTS)
+            step = np.kron(PULSE_UNITARY[PHASE_FOLDED_SLOTS[target]], PULSE_UNITARY[PHASE_FOLDED_SLOTS[control]])
+        unitary = step @ unitary
+    return unitary
+
+
+def _qua_dispatch_circuits(packet: list[int]) -> list[list[int]]:
+    """Walk one packet as the QUA dispatch does: ``n_in_chunk``, then length and gate range per circuit. Pads are unread."""
+    circuits = []
+    cursor = 1
+    for _ in range(packet[0]):
+        length = packet[cursor]
+        circuit_start = cursor + 1
+        circuit_stop = circuit_start + length
+        circuits.append(list(packet[circuit_start:circuit_stop]))
+        cursor = circuit_stop
+    return circuits
+
+
+@pytest.mark.parametrize("family", ["standard", "interleaved"])
+@pytest.mark.parametrize("pad_value", [PHASE_FOLDED_PAD_VALUE, CZ_OPCODE], ids=["zero-pad", "cz-pad"])
+def test_declared_and_forced_multichunk_packets_reconstruct_identity_recovery(family, pad_value):
+    depths, n_per = [0, 1, 3, 8], 4
+    if family == "standard":
+        rb = StandardRB(depths, n_per, seed=596, show_progress=False)
+    else:
+        rb = InterleavedRB("cz", depths, n_per, seed=596, show_progress=False)
+    lowered = [lower_xz_circuit_to_opcodes(qc) for depth in depths for qc in rb.transpiled_circuits[depth]]
+    opcodes = [ops for ops, _ in lowered]
+    frames = [frame for _, frame in lowered]
+
+    declared = pack_phase_folded_circuits(opcodes)
+    capacity = max(packed_packet_words([circuit]) for circuit in opcodes)  # smallest legal chunk: forces many chunks
+    chunks, declared_size = build_phase_folded_depth_chunks(opcodes, depths, n_per, max_chunk_ints=capacity)
+    assert sum(len(depth_chunks) for depth_chunks in chunks) > len(depths)
+    assert any(len(packet) < declared_size for depth_chunks in chunks for packet in depth_chunks)  # pads exercised
+
+    streamed = []
+    for packet in flatten_phase_folded_chunks(chunks, declared_size, pad_value=pad_value):
+        assert len(packet) == declared_size
+        streamed.extend(_qua_dispatch_circuits(packet))
+
+    assert _qua_dispatch_circuits(declared) == opcodes == streamed
+    assert science_readout_count(streamed) == len(depths) * n_per
+    for circuit, (frame_q0, frame_q1) in zip(streamed, frames, strict=True):
+        unitary = _emitted_unitary(circuit)
+        assert abs(unitary[0, 0]) ** 2 == pytest.approx(1.0)  # terminal Z frames leave |00> outcomes unchanged
+        assert _same_up_to_phase(np.kron(FRAME_UNITARY[frame_q1], FRAME_UNITARY[frame_q0]) @ unitary, np.eye(4))
+
+
+# ----------------------------------------------------------------------------- generated program: one initial reset
+
+RESET_MARKER = 777
+
+
+class _RBQubit(_Qubit):
+    def __init__(self, name):
+        super().__init__(name)
+        self.xy.operations = {op: SimpleNamespace(length=48) for op in XY_OPERATIONS}
+
+    def reset(self, reset_type, simulate):
+        wait(RESET_MARKER, self.xy.name)
+
+    def readout_state(self, state):
+        assign(state, 0)
+
+
+class _Batches(list):
+    def batch(self):
+        yield dict(enumerate(self))
+
+
+def _rb_program_handler(*, use_input_stream: bool) -> qua_utils.QuaProgramHandler:
+    pair = SimpleNamespace(
+        name="qA2-qA1",
+        qubit_control=_RBQubit("qA2"),
+        qubit_target=_RBQubit("qA1"),
+        macros={"cz_unipolar": _CZMacro()},
+    )
+    node = SimpleNamespace(
+        parameters=SimpleNamespace(
+            operation="cz_unipolar",
+            num_circuits_per_depth=2,
+            max_chunk_ints=15000,
+            use_input_stream=use_input_stream,
+            verbose_memory_log=False,
+            reset_type="active",
+            simulate=True,
+            measure_leakage=False,
+            num_shots=2,
+        ),
+        namespace={"circuit_depths": [0, 4]},
+        machine=SimpleNamespace(initialize_qpu=lambda target: None),
+        log=lambda message: None,
+    )
+    circuits = [[], [7, CZ_OPCODE], [5], [CZ_OPCODE, CZ_OPCODE, 0]]
+    return qua_utils.QuaProgramHandler(node, 1, circuits, None, _Batches([pair]))
+
+
+def _reset_markers(script: str) -> tuple[int, int]:
+    """Reset markers ahead of the first loop, and in total."""
+    lines = [line.strip() for line in script.splitlines()]
+    first_loop = next(i for i, line in enumerate(lines) if line.startswith("with for_("))
+    markers = [i for i, line in enumerate(lines) if line.startswith(f"wait({RESET_MARKER},")]
+    return sum(i < first_loop for i in markers), len(markers)
+
+
+@pytest.mark.parametrize("use_input_stream", [False, True], ids=["declared", "streamed"])
+def test_declared_and_streamed_programs_reset_once_ahead_of_every_loop(use_input_stream):
+    script = generate_qua_script(_rb_program_handler(use_input_stream=use_input_stream).get_qua_program())
+    before_loops, total = _reset_markers(script)
+    assert before_loops == 2  # one initial reset per qubit, ahead of the first loop, on both paths
+    assert total == 4  # plus the reset in readout_save_and_reset, once per qubit per circuit body

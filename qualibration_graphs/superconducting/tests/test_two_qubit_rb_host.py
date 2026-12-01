@@ -1,4 +1,4 @@
-"""Host-side tests for two-qubit RB: packing, streams, cache and reference identity, lowering counts, and data identity.
+"""Host-side tests for two-qubit RB: packing, streams, cache and reference identity, lowering counts, and data identity, including historical v3 / v4 NetCDF records reloaded through the analysis.
 
 No QUA compile here beyond the host preflight and the packed-array sizing. Encoding and traced switch checks live in
 ``test_two_qubit_rb_encoding.py``; the XZ-to-XY fold itself is covered by ``test_two_qubit_rb_phase_folding.py``.
@@ -24,8 +24,10 @@ import calibration_utils.two_qubit_rb.rb_utils as rb_utils  # noqa: E402
 from calibration_utils.two_qubit_rb import fit_utils  # noqa: E402
 from calibration_utils.two_qubit_rb.analysis import (  # noqa: E402
     RB_EXECUTION_FORMAT_VERSION,
+    RBMode,
     carry_execution_format,
     dataset_identity,
+    fit_raw_data,
     identity_fields,
     process_raw_dataset,
     stamp_execution_format,
@@ -691,3 +693,78 @@ def test_require_standard_rb_compatible_accepts_the_current_identity_and_logs_un
     node, logs = _irb_node({"StandardRB_alpha": 0.97})
     require_standard_rb_compatible(node, pairs)
     assert len(logs) == 1 and "unstamped" in logs[0]
+
+
+# ------------------------------------------------------------------- historical NetCDF records (v3 XY, v4 XZ)
+
+HISTORICAL_RECORDS = [
+    pytest.param(
+        {"rb_execution_format_version": 2, "rb_encoding_version": 3, "rb_single_qubit_basis": "XY"},
+        (3, "analog_xy"),
+        3.4,
+        id="v3-XY",
+    ),
+    pytest.param(
+        {"rb_execution_format_version": 2, "rb_encoding_version": 4, "rb_single_qubit_basis": "XZ"},
+        (4, "virtual_z"),
+        2.9,
+        id="v4-XZ",
+    ),
+]
+HISTORICAL_FIT_VARS = ["fit_alpha", "fidelity", "epc", "epg", "average_gates_per_clifford"]
+
+
+def _historical_raw(attrs: dict) -> xr.Dataset:
+    depths = np.array([0, 2, 4, 8, 16, 32, 64])
+    survival = 0.70 * 0.97**depths + 0.25  # A + B = 0.95 keeps the fitted model physical (A + B <= 1) under shot noise
+    success = np.random.default_rng(7).random((2000, depths.size, 4)) < survival[None, :, None]
+    return xr.Dataset(
+        {"state": (("qubit_pair", "shots", "circuit_depth", "sequence"), np.where(success, 0, 1)[None])},
+        coords={
+            "qubit_pair": ["qA2-qA1"],
+            "shots": np.arange(2000),
+            "circuit_depth": depths,
+            "sequence": np.arange(4),
+        },
+        attrs=attrs,
+    )
+
+
+def _historical_node(epg_denominator: float):
+    logs: list[str] = []
+    pair = SimpleNamespace(
+        name="qA2-qA1",
+        qubit_control=SimpleNamespace(name="qA2", T1=None, T2echo=None),
+        qubit_target=SimpleNamespace(name="qA1", T1=None, T2echo=None),
+        macros={"cz_unipolar": SimpleNamespace(fidelity={}, extras={})},
+    )
+    node = SimpleNamespace(
+        parameters=SimpleNamespace(use_input_stream=False, operation="cz_unipolar"),
+        namespace={"qubit_pairs": [pair], "average_gates_per_clifford": epg_denominator},
+        log=logs.append,
+    )
+    return node, logs
+
+
+@pytest.mark.parametrize("attrs, identity, epg_denominator", HISTORICAL_RECORDS)
+def test_historical_netcdf_record_keeps_identity_epg_denominator_and_fit(tmp_path, attrs, identity, epg_denominator):
+    raw = _historical_raw(attrs)
+    node, _ = _historical_node(epg_denominator)
+    ds_direct, results_direct = fit_raw_data(process_raw_dataset(raw, node), node, mode=RBMode.STANDARD)
+
+    path = tmp_path / "historical_raw.nc"
+    raw.to_netcdf(path, engine="scipy")
+    with xr.open_dataset(path, engine="scipy") as opened:
+        reloaded = opened.load()
+    reload_node, reload_logs = _historical_node(epg_denominator)
+    ds_reload, results_reload = fit_raw_data(
+        process_raw_dataset(reloaded, reload_node), reload_node, mode=RBMode.STANDARD
+    )
+
+    assert dataset_identity(reloaded.attrs) == identity
+    assert any(f"encoding v{identity[0]} ({identity[1]})" in message for message in reload_logs)
+    fit = results_reload["qA2-qA1"]
+    assert fit.success and fit.alpha == pytest.approx(0.97, abs=0.01)
+    assert fit.average_gates_per_clifford == pytest.approx(epg_denominator)  # the record's own EPG denominator
+    assert fit.epg == pytest.approx(fit.epc / epg_denominator)
+    xr.testing.assert_allclose(ds_reload[HISTORICAL_FIT_VARS], ds_direct[HISTORICAL_FIT_VARS], rtol=1e-12)

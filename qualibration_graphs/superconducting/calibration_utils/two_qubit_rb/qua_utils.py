@@ -425,7 +425,7 @@ class QuaProgramHandler:  # pylint: disable=too-few-public-methods,too-many-inst
 
             n = declare(int)
             n_done = declare(int)
-            n_st = declare_stream()
+            n_st = declare_output_stream()
             j = declare(int)
             c = declare(int)
             cursor = declare(int)
@@ -436,7 +436,7 @@ class QuaProgramHandler:  # pylint: disable=too-few-public-methods,too-many-inst
 
             sequence = declare_input_stream("client", stream_id="sequence", dtype=int, size=self.declared_size)
 
-            state_st = [declare_stream() for _ in range(self.num_pairs)]
+            state_st = [declare_output_stream() for _ in range(self.num_pairs)]
 
             for multiplexed_qubit_pairs in self.qubit_pairs.batch():
                 state_control = declare(int)
@@ -540,7 +540,7 @@ class QuaProgramHandler:  # pylint: disable=too-few-public-methods,too-many-inst
         with program() as rb:
 
             n = declare(int)
-            n_st = declare_stream()
+            n_st = declare_output_stream()
             c = declare(int)
             cursor = declare(int)
             length = declare(int)
@@ -549,7 +549,7 @@ class QuaProgramHandler:  # pylint: disable=too-few-public-methods,too-many-inst
 
             job_sequence_qua = declare(int, value=packed)
 
-            state_st = [declare_stream() for _ in range(self.num_pairs)]
+            state_st = [declare_output_stream() for _ in range(self.num_pairs)]
 
             for multiplexed_qubit_pairs in self.qubit_pairs.batch():
                 state_control = declare(int)
@@ -561,19 +561,20 @@ class QuaProgramHandler:  # pylint: disable=too-few-public-methods,too-many-inst
                     self.node.machine.initialize_qpu(target=qp.qubit_target)
                 align()
 
-                # multiplex → shot → circuit (depth-major) → gate
-                with for_(n, 0, n < num_shots, n + 1):
-                    for qp in multiplexed_qubit_pairs.values():
-                        qp.qubit_control.reset(
-                            self.node.parameters.reset_type,
-                            self.node.parameters.simulate,
-                        )
-                        qp.qubit_target.reset(
-                            self.node.parameters.reset_type,
-                            self.node.parameters.simulate,
-                        )
-                    align()
+                for qp in multiplexed_qubit_pairs.values():
+                    qp.qubit_control.reset(
+                        reset_type=self.node.parameters.reset_type,
+                        simulate=self.node.parameters.simulate,
+                    )
+                    qp.qubit_target.reset(
+                        reset_type=self.node.parameters.reset_type,
+                        simulate=self.node.parameters.simulate,
+                    )
+                align()
 
+                # multiplex → shot → circuit (depth-major) → gate. Every circuit's readout ends in a reset, so shots
+                # need no reset of their own: same reset schedule as the streamed path.
+                with for_(n, 0, n < num_shots, n + 1):
                     assign(cursor, 1)
                     with for_(c, 0, c < n_circuits, c + 1):
                         assign(length, job_sequence_qua[cursor])
