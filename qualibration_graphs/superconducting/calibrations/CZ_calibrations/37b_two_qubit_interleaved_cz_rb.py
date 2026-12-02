@@ -38,7 +38,12 @@ from calibration_utils.two_qubit_rb import (
     try_load,
     validate_leakage_run,
 )
-from calibration_utils.two_qubit_rb.analysis import carry_execution_format, identity_fields
+from calibration_utils.two_qubit_rb.analysis import (
+    carry_execution_format,
+    identity_fields,
+    load_rb_snapshot,
+    save_rb_results,
+)
 from calibration_utils.two_qubit_rb.fit_utils import require_standard_rb_compatible
 from calibration_utils.two_qubit_rb.parameters import reject_obsolete_single_qubit_basis
 from calibration_utils.two_qubit_rb.rb_utils import lower_transpiled_depth
@@ -82,7 +87,7 @@ Prerequisites:
       only the leakage per interleaved Clifford is reported), and a calibrated g/e/f readout. Its
       survival fit is also the reference for this run's CZ fidelity, so both use the same readout.
 
-State update:
+Successful acquisitions publish the following state updates. Reanalysis saves the refit separately.
     - qp.macros[operation].fidelity["InterleavedRB"] (fitted CZ-gate fidelity).
     - qp.macros[operation].fidelity["InterleavedRB_alpha"] (fitted RB decay parameter).
     - qp.macros[operation].fidelity["InterleavedRB_encoding_version"] and ["InterleavedRB_compiler"] (the identity).
@@ -238,10 +243,7 @@ def execute_qua_program(node: QualibrationNode[Parameters, Quam]):
 @node.run_action(skip_if=node.parameters.load_data_id is None)
 def load_data(node: QualibrationNode[Parameters, Quam]):
     """Load a previously acquired dataset."""
-    load_data_id = node.parameters.load_data_id
-    # Load the specified dataset
-    node.load_from_id(node.parameters.load_data_id)
-    node.parameters.load_data_id = load_data_id
+    load_rb_snapshot(node)
     # Get the active qubit pairs from the loaded node parameters
     node.namespace["qubit_pairs"] = get_qubit_pairs(node)
     node.namespace["circuit_depths"] = node.results["ds_raw"].circuit_depth.values.tolist()
@@ -302,35 +304,32 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
 
 
 # %% {Update_state}
-with node.record_state_updates():
-    identity = identity_fields()
-    for qp in node.namespace["qubit_pairs"]:
-        if node.outcomes[qp.name] == "failed":
-            continue
-        node.machine.qubit_pairs[qp.name].macros[node.parameters.operation].fidelity["InterleavedRB"] = node.results[
-            "fit_results"
-        ][qp.name]["fidelity"]
-        node.machine.qubit_pairs[qp.name].macros[node.parameters.operation].fidelity["InterleavedRB_alpha"] = (
-            node.results["fit_results"][qp.name]["alpha"]
-        )
-        node.machine.qubit_pairs[qp.name].macros[node.parameters.operation].fidelity[
-            "InterleavedRB_encoding_version"
-        ] = identity["encoding_version"]
-        node.machine.qubit_pairs[qp.name].macros[node.parameters.operation].fidelity["InterleavedRB_compiler"] = (
-            identity["compiler"]
-        )
-        if node.parameters.measure_leakage and node.results["leakage_results"][qp.name]["success"]:
-            entry = leakage_per_cz_entry(node.results["leakage_results"][qp.name])
-            if entry is not None:
-                entry.update(identity)
-                node.machine.qubit_pairs[qp.name].macros[node.parameters.operation].extras["leakage_per_cz"] = entry
+@node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.simulate)
+def update_state(node: QualibrationNode[Parameters, Quam]):
+    """Publish the calibration reference only for a fresh acquisition."""
+    with node.record_state_updates():
+        identity = identity_fields()
+        for qp in node.namespace["qubit_pairs"]:
+            if node.outcomes[qp.name] == "failed":
+                continue
+            macro = node.machine.qubit_pairs[qp.name].macros[node.parameters.operation]
+            fit = node.results["fit_results"][qp.name]
+            macro.fidelity["InterleavedRB"] = fit["fidelity"]
+            macro.fidelity["InterleavedRB_alpha"] = fit["alpha"]
+            macro.fidelity["InterleavedRB_encoding_version"] = identity["encoding_version"]
+            macro.fidelity["InterleavedRB_compiler"] = identity["compiler"]
+            if node.parameters.measure_leakage and node.results["leakage_results"][qp.name]["success"]:
+                entry = leakage_per_cz_entry(node.results["leakage_results"][qp.name])
+                if entry is not None:
+                    entry.update(identity)
+                    macro.extras["leakage_per_cz"] = entry
 
 
 # %% {Save_results}
 @node.run_action()
 def save_results(node: QualibrationNode[Parameters, Quam]):
     """Save the calibration results to the node."""
-    node.save()
+    save_rb_results(node)
 
 
 # %%

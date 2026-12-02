@@ -7,9 +7,13 @@ No QUA compile here beyond the host preflight and the packed-array sizing. Encod
 from __future__ import annotations
 
 import json
+import runpy
 import sys
+from contextlib import nullcontext
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
 
 import numpy as np
 import pytest
@@ -21,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import calibration_utils.two_qubit_rb.qua_utils as qua_utils  # noqa: E402
 import calibration_utils.two_qubit_rb.rb_utils as rb_utils  # noqa: E402
-from calibration_utils.two_qubit_rb import fit_utils  # noqa: E402
+from calibration_utils.two_qubit_rb import fit_utils, rb_cache  # noqa: E402
 from calibration_utils.two_qubit_rb.analysis import (  # noqa: E402
     RB_EXECUTION_FORMAT_VERSION,
     RBMode,
@@ -773,3 +777,180 @@ def test_historical_netcdf_record_keeps_identity_epg_denominator_and_fit(tmp_pat
     assert fit.average_gates_per_clifford == pytest.approx(epg_denominator)  # the record's own EPG denominator
     assert fit.epg == pytest.approx(fit.epc / epg_denominator)
     xr.testing.assert_allclose(ds_reload[HISTORICAL_FIT_VARS], ds_direct[HISTORICAL_FIT_VARS], rtol=1e-12)
+
+
+# Execute the node scripts with an in-memory machine. Hardware and plotting actions
+# are outside these tests. The decorators still evaluate each production skip condition.
+def _run_rb_actions(monkeypatch, node, script, actions):
+    def run_action(*, skip_if=False):
+        def decorate(fn):
+            if not skip_if and fn.__name__ in actions:
+                fn(node)
+            return fn
+        return decorate
+
+    node.run_action = run_action
+    node.modes = SimpleNamespace(external=True)
+    factory = MagicMock()
+    factory.__getitem__.return_value.return_value = node
+    monkeypatch.setattr("qualibrate.QualibrationNode", factory)
+    monkeypatch.setattr("quam_config.Quam.load", lambda: node.machine)
+    runpy.run_path(str(Path(__file__).resolve().parents[1] / "calibrations" / "CZ_calibrations" / script))
+
+
+SRB_SCRIPT = "37a_two_qubit_standard_rb.py"
+IRB_SCRIPT = "37b_two_qubit_interleaved_cz_rb.py"
+
+
+def _snapshot_node(load_id):
+    node, _ = _historical_node(None)
+    pair = node.namespace["qubit_pairs"][0]
+    del node.namespace["average_gates_per_clifford"]
+    node.machine = SimpleNamespace(qubit_pairs={pair.name: pair})
+    node.parameters.qubit_pairs = [pair.name]
+    node.parameters.load_data_id = load_id
+    node.parameters.simulate = False
+    node.parameters.measure_leakage = False
+    node.parameters.seed = 11
+    node.parameters.num_circuits_per_depth = 4
+    node.snapshot_idx = 87
+    node.record_state_updates = Mock(side_effect=nullcontext)
+    node.load_from_id = Mock()
+    node.save = Mock()
+    return node, pair
+
+
+@pytest.mark.parametrize(
+    "stamp,legacy_basis,stored_count,current_cache,expected",
+    [
+        ({"rb_single_qubit_basis": "XZ"}, "XZ", None, True, 7),
+        ({"rb_encoding_version": 3}, "XY", None, True, 7),
+        ({"rb_single_qubit_basis": "XY"}, "XY", 9, True, 9),
+        ({"rb_single_qubit_basis": "XZ"}, None, None, True, None),
+        ({"rb_single_qubit_basis": "XY"}, None, None, False, None),
+        ({}, "XY", None, True, None),
+        ({"rb_encoding_version": 4, "rb_compiler": "other"}, "XZ", None, True, None),
+        ({"rb_encoding_version": 5, "rb_compiler": RB_COMPILER}, "XZ", None, True, 3),
+    ],
+    ids=["v4", "v3-version-only", "stored-count", "legacy-cache-miss", "no-caches", "unstamped", "other-compiler", "v5"],
+)
+def test_srb_snapshot_uses_only_its_own_counts(
+    monkeypatch, tmp_path, stamp, legacy_basis, stored_count, current_cache, expected
+):
+    node, pair = _snapshot_node(25)
+    raw = _historical_raw(stamp)
+    node.results = {"ds_raw": raw}
+    if stored_count is not None:
+        node.results["ds_fit"] = xr.Dataset(attrs={"average_gates_per_clifford": stored_count})
+    args = (node.parameters.seed, raw.circuit_depth.values.tolist(), node.parameters.num_circuits_per_depth)
+    if current_cache:
+        save(tmp_path, cache_key(*args), {"average_gates_per_clifford": 3})
+    if legacy_basis:
+        key = historical_cache_key(*args, single_qubit_basis=legacy_basis)
+        payload = {
+            "encoding_version": HISTORICAL_ENCODING_VERSIONS[legacy_basis],
+            "single_qubit_basis": legacy_basis,
+            "average_gates_per_clifford": 7,
+        }
+        (tmp_path / f"{key}.json").write_text(json.dumps(payload))
+    read_json = rb_cache._read_json
+    monkeypatch.setattr(rb_cache, "_read_json", lambda directory, key: read_json(tmp_path, key))
+    _run_rb_actions(monkeypatch, node, SRB_SCRIPT, {"load_data", "analyse_data", "update_state", "save_results"})
+    node.save.assert_called_once()
+    fit = node.results["fit_results"][pair.name]
+    assert fit["success"] and fit["epc"] == pytest.approx(0.75 * (1 - fit["alpha"]))
+    assert fit["average_gates_per_clifford"] == expected
+    if expected is None:
+        assert np.isnan(fit["epg"])
+    else:
+        assert fit["epg"] == pytest.approx(fit["epc"] / expected)
+    assert dataset_identity(node.results["ds_fit"].attrs) == dataset_identity(stamp)
+
+
+@pytest.mark.parametrize("script", [SRB_SCRIPT, IRB_SCRIPT], ids=["37a", "37b"])
+@pytest.mark.parametrize("load_id", [25, None], ids=["snapshot", "acquisition"])
+def test_only_acquisition_publishes_rb_state(monkeypatch, script, load_id):
+    node, pair = _snapshot_node(load_id)
+    macro = pair.macros[node.parameters.operation]
+    macro.fidelity.update(V5_REFERENCE, StandardRB_load_id=42, InterleavedRB=0.98)
+    macro.extras.update(leakage_per_2q_clifford={"l1": 0.001}, leakage_per_cz={"l1": 0.002})
+    before = deepcopy((macro.fidelity, macro.extras))
+    node.parameters.measure_leakage = True
+    if load_id is not None:
+        node.namespace["rb_active_machine"] = node.machine
+    rates = {"pair": {"l1": 0.01, "l2": 0.02, "l1_stderr": 0.001, "l2_stderr": 0.002}}
+    node.results = {
+        "fit_results": {pair.name: {"alpha": 0.94, "fidelity": 0.955}},
+        "leakage_results": {pair.name: {"success": True, "per_clifford": rates, "per_cz": rates}},
+    }
+    node.outcomes = {pair.name: "successful"}
+    _run_rb_actions(monkeypatch, node, script, {"update_state", "save_results"})
+    node.save.assert_called_once()
+    if load_id is None:
+        if script == SRB_SCRIPT:
+            kind, leakage = "StandardRB", "leakage_per_2q_clifford"
+        else:
+            kind, leakage = "InterleavedRB", "leakage_per_cz"
+        assert macro.fidelity[kind] == 0.955 and macro.fidelity[kind + "_alpha"] == 0.94
+        assert macro.fidelity[kind + "_compiler"] == RB_COMPILER
+        assert macro.extras[leakage]["pair"]["l1"] == 0.01
+        if script == SRB_SCRIPT:
+            assert macro.fidelity["StandardRB_load_id"] == node.snapshot_idx
+    else:
+        assert (macro.fidelity, macro.extras) == before
+        saved_reference = Mock(return_value=_saved_ds_fit({"rb_encoding_version": 5, "rb_compiler": RB_COMPILER}))
+        monkeypatch.setattr(fit_utils, "load_saved_ds_fit", saved_reference)
+        require_standard_rb_compatible(node, [pair])
+        fit = fit_irb_pair(_survival_dataset(), node, pair.name, identity=CURRENT_IDENTITY)
+        saved_reference.assert_called_once_with(42)
+        assert float(fit.standard_rb_alpha) == pytest.approx(0.97)
+
+
+def test_refit_save_and_reload_preserve_active_machine_on_disk(monkeypatch, tmp_path):
+    from qualibrate import QualibrationNode
+    from quam_config import Quam
+    from calibration_utils.two_qubit_rb.analysis import load_rb_snapshot, save_rb_results
+    from calibration_utils.two_qubit_rb.parameters import Parameters
+
+    snapshots = tmp_path / "snapshots"
+    snapshots.mkdir()
+    active_path = tmp_path / "active.json"
+    config = tmp_path / "config.toml"
+    config.write_text(
+        f'[qualibrate]\nlog_folder="{tmp_path.as_posix()}"\n[qualibrate.storage]\n'
+        f'location="{snapshots.as_posix()}"\n[quam]\nstate_path="{active_path.as_posix()}"\n'
+    )
+    monkeypatch.setenv("QUALIBRATE_CONFIG_FILE", str(config))
+
+    def new_node(machine, load_id=None):
+        return QualibrationNode[Parameters, Quam](
+            name="rb_archive_test", parameters=Parameters(load_data_id=load_id), machine=machine
+        )
+
+    old_machine = Quam()
+    old_machine.extras["reference"] = "historical"
+    acquired = new_node(old_machine)
+    acquired.results["ds_fit"] = xr.Dataset({"epc": 0.03}, attrs={"rb_single_qubit_basis": "XZ"})
+    save_rb_results(acquired)
+    acquisition_id = acquired.snapshot_idx
+    live_machine = Quam()
+    live_machine.extras["reference"] = "current"
+    live_machine.save(active_path)
+    original_state = active_path.read_bytes()
+
+    refit = new_node(live_machine, acquisition_id)
+    load_rb_snapshot(refit)
+    assert refit.machine.extras["reference"] == "historical"
+    refit.results["ds_fit"]["epc"] = 0.02
+    save_rb_results(refit)
+    assert refit.machine is live_machine
+    assert active_path.read_bytes() == original_state
+    assert refit.snapshot_idx != acquisition_id
+
+    reloaded = new_node(live_machine, refit.snapshot_idx)
+    load_rb_snapshot(reloaded)
+    assert reloaded.machine.extras["reference"] == "historical"
+    assert reloaded.results["rb_acquisition_id"] == acquisition_id
+    assert float(reloaded.results["ds_fit"].epc) == pytest.approx(0.02)
+    assert dataset_identity(reloaded.results["ds_fit"].attrs) == (4, "virtual_z")
+    assert active_path.read_bytes() == original_state

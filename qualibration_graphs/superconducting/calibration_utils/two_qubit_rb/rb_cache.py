@@ -19,11 +19,14 @@ from pathlib import Path
 from typing import Any
 
 from .packing import (
+    CURRENT_IDENTITY,
+    HISTORICAL_COMPILERS,
     HISTORICAL_ENCODING_VERSIONS,
     RB_BASIS_GATES,
     RB_COMPILER,
     RB_ENCODING_VERSION,
     CircuitPackingError,
+    RBIdentity,
     SingleQubitBasis,
     validate_phase_folded_circuit_list,
 )
@@ -36,6 +39,7 @@ __all__ = [
     "try_load",
     "try_load_legacy_statistics",
     "try_load_statistics",
+    "try_load_record_statistics",
 ]
 
 _STATISTICS_KEYS = (
@@ -185,6 +189,20 @@ def try_load_legacy_statistics(
         return None
     stats = {k: data[k] for k in _STATISTICS_KEYS if k in data}
     return stats or None
+
+
+def try_load_record_statistics(
+    cache_dir: Path, seed: int, circuit_depths: list[int], num_circuits_per_depth: int, *, identity: RBIdentity | None
+) -> dict[str, Any] | None:
+    """Look up standard RB counts under the encoding that produced the saved shots."""
+    if identity == CURRENT_IDENTITY:
+        return try_load_statistics(cache_dir, cache_key(seed, circuit_depths, num_circuits_per_depth))
+    for basis, version in HISTORICAL_ENCODING_VERSIONS.items():
+        if identity == (version, HISTORICAL_COMPILERS[version]):
+            return try_load_legacy_statistics(
+                cache_dir, seed, circuit_depths, num_circuits_per_depth, single_qubit_basis=basis
+            )
+    return None
 
 
 def save(cache_dir: Path, key: str, data: dict[str, Any]) -> None:

@@ -80,6 +80,34 @@ def dataset_identity(attrs) -> RBIdentity | None:
     )
 
 
+def load_rb_snapshot(node: QualibrationNode) -> None:
+    """Load shots and fit inputs, including the acquisition machine if this is a saved refit."""
+    requested_id = node.parameters.load_data_id
+    active_machine = node.machine
+    node.load_from_id(requested_id)
+    node.parameters.load_data_id = requested_id
+    node.namespace["rb_active_machine"] = active_machine
+    acquisition_id = node.results.setdefault("rb_acquisition_id", requested_id)
+    if acquisition_id != requested_id:
+        acquisition = QualibrationNode.load_from_id(acquisition_id)
+        if acquisition is None or acquisition.machine is None:
+            raise ValueError(f"Cannot recover the RB acquisition machine from snapshot {acquisition_id}.")
+        node.machine = acquisition.machine
+
+
+def save_rb_results(node: QualibrationNode) -> None:
+    """Save a refit as results only. QUAlibrate otherwise also writes the machine to active storage."""
+    if node.parameters.load_data_id is None:
+        node.save()
+        return
+    active_machine = node.namespace["rb_active_machine"]
+    node.machine = None
+    try:
+        node.save()
+    finally:
+        node.machine = active_machine
+
+
 def stamp_execution_format(ds: xr.Dataset, node: QualibrationNode) -> xr.Dataset:
     """Record the execution format, encoding identity and raw acquisition order on a new acquisition.
 

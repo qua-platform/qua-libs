@@ -35,13 +35,18 @@ from calibration_utils.two_qubit_rb import (
     save,
     stamp_execution_format,
     try_load,
-    try_load_legacy_statistics,
-    try_load_statistics,
     validate_leakage_run,
 )
-from calibration_utils.two_qubit_rb.analysis import carry_execution_format, leakage_reference_for_state
-from calibration_utils.two_qubit_rb.packing import HISTORICAL_ENCODING_VERSIONS, RB_COMPILER, RB_ENCODING_VERSION
+from calibration_utils.two_qubit_rb.analysis import (
+    carry_execution_format,
+    dataset_identity,
+    leakage_reference_for_state,
+    load_rb_snapshot,
+    save_rb_results,
+)
+from calibration_utils.two_qubit_rb.packing import RB_COMPILER, RB_ENCODING_VERSION
 from calibration_utils.two_qubit_rb.parameters import reject_obsolete_single_qubit_basis
+from calibration_utils.two_qubit_rb.rb_cache import try_load_record_statistics
 from calibration_utils.two_qubit_rb.rb_utils import lower_transpiled_depth
 
 # %% {Initialisation}
@@ -80,7 +85,7 @@ Prerequisites:
     - Having calibrated the qubit frequencies and coupling strength.
     - For measure_leakage: a calibrated g/e/f readout; a gef_confusion_matrix to correct with is optional.
 
-State update:
+Successful acquisitions publish the following state updates. Reanalysis saves the refit separately.
     - qp.macros[operation].fidelity["StandardRB"] (fitted average Clifford fidelity).
     - qp.macros[operation].fidelity["StandardRB_alpha"] (fitted RB decay parameter).
     - qp.macros[operation].fidelity["StandardRB_load_id"] (snapshot index of this run).
@@ -253,42 +258,48 @@ def execute_qua_program(node: QualibrationNode[Parameters, Quam]):
 @node.run_action(skip_if=node.parameters.load_data_id is None)
 def load_data(node: QualibrationNode[Parameters, Quam]):
     """Load a previously acquired dataset."""
-    load_data_id = node.parameters.load_data_id
-    # Load the specified dataset
-    node.load_from_id(node.parameters.load_data_id)
-    node.parameters.load_data_id = load_data_id
+    load_rb_snapshot(node)
     # Get the active qubit pairs from the loaded node parameters
     node.namespace["qubit_pairs"] = get_qubit_pairs(node)
     node.namespace["circuit_depths"] = node.results["ds_raw"].circuit_depth.values.tolist()
 
+    raw = node.results["ds_raw"]
     ds_fit = node.results.get("ds_fit")
+    stat_keys = ("average_gates_per_clifford", "avg_1q_per_clifford", "avg_cz_per_clifford")
+
+    for key in stat_keys:
+        node.namespace.pop(key, None)
+
+    def restore(values):
+        for key in stat_keys:
+            if key in node.namespace or values.get(key) is None:
+                continue
+            try:
+                value = float(values[key])
+            except (ValueError, TypeError):
+                continue
+            if np.isfinite(value) and value >= 0:
+                node.namespace[key] = value
+
+    restore(raw.attrs)
     if ds_fit is not None:
-        for stat_key in ("average_gates_per_clifford", "avg_1q_per_clifford", "avg_cz_per_clifford"):
-            if stat_key in ds_fit.attrs:
-                node.namespace[stat_key] = float(ds_fit.attrs[stat_key])
-        if "average_gates_per_clifford" in ds_fit and "average_gates_per_clifford" not in node.namespace:
-            node.namespace["average_gates_per_clifford"] = float(ds_fit["average_gates_per_clifford"].values.mean())
-
+        restore(ds_fit.attrs)
+        if "average_gates_per_clifford" in ds_fit:
+            restore({"average_gates_per_clifford": float(ds_fit["average_gates_per_clifford"].mean())})
     for fit_result in (node.results.get("fit_results") or {}).values():
-        if not isinstance(fit_result, dict):
-            continue
-        avg = fit_result.get("average_gates_per_clifford")
-        if avg is not None and "average_gates_per_clifford" not in node.namespace:
-            node.namespace["average_gates_per_clifford"] = float(avg)
+        if isinstance(fit_result, dict):
+            restore(fit_result)
 
-    # Fall back to the cached statistics: the v5 key first, then the key of a pre-v5 record (its own physical count).
-    cache_dir = Path(__file__).resolve().parents[2] / ".rb_cache"
-    seed = node.parameters.seed
-    depths = node.namespace["circuit_depths"]
-    n_per_depth = node.parameters.num_circuits_per_depth
-    cached = try_load_statistics(cache_dir, cache_key(seed, depths, n_per_depth))
-    historical_basis = node.results["ds_raw"].attrs.get("rb_single_qubit_basis")
-    if cached is None and historical_basis in HISTORICAL_ENCODING_VERSIONS:
-        cached = try_load_legacy_statistics(cache_dir, seed, depths, n_per_depth, single_qubit_basis=historical_basis)
-    if cached is not None:
-        for stat_key in ("average_gates_per_clifford", "avg_1q_per_clifford", "avg_cz_per_clifford"):
-            if stat_key not in node.namespace and stat_key in cached:
-                node.namespace[stat_key] = float(cached[stat_key])
+    if any(key not in node.namespace for key in stat_keys):
+        cached = try_load_record_statistics(
+            Path(__file__).resolve().parents[2] / ".rb_cache",
+            node.parameters.seed,
+            node.namespace["circuit_depths"],
+            node.parameters.num_circuits_per_depth,
+            identity=dataset_identity(raw.attrs),
+        )
+        if cached:
+            restore(cached)
 
 
 # %% {Analyse_data}
@@ -334,36 +345,29 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
 
 
 # %% {Update_state}
-with node.record_state_updates():
-    for qp in node.namespace["qubit_pairs"]:
-        if node.outcomes[qp.name] == "failed":
-            continue
-        node.machine.qubit_pairs[qp.name].macros[node.parameters.operation].fidelity["StandardRB"] = node.results[
-            "fit_results"
-        ][qp.name]["fidelity"]
-        node.machine.qubit_pairs[qp.name].macros[node.parameters.operation].fidelity["StandardRB_alpha"] = node.results[
-            "fit_results"
-        ][qp.name]["alpha"]
-        node.machine.qubit_pairs[qp.name].macros[node.parameters.operation].fidelity[
-            "StandardRB_load_id"
-        ] = node.snapshot_idx
-        node.machine.qubit_pairs[qp.name].macros[node.parameters.operation].fidelity[
-            "StandardRB_encoding_version"
-        ] = RB_ENCODING_VERSION
-        node.machine.qubit_pairs[qp.name].macros[node.parameters.operation].fidelity[
-            "StandardRB_compiler"
-        ] = RB_COMPILER
-        if node.parameters.measure_leakage and node.results["leakage_results"][qp.name]["success"]:
-            node.machine.qubit_pairs[qp.name].macros[node.parameters.operation].extras["leakage_per_2q_clifford"] = (
-                leakage_reference_for_state(node.results["leakage_results"][qp.name])
-            )
+@node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.simulate)
+def update_state(node: QualibrationNode[Parameters, Quam]):
+    """Publish the calibration reference only for a fresh acquisition."""
+    with node.record_state_updates():
+        for qp in node.namespace["qubit_pairs"]:
+            if node.outcomes[qp.name] == "failed":
+                continue
+            macro = node.machine.qubit_pairs[qp.name].macros[node.parameters.operation]
+            fit = node.results["fit_results"][qp.name]
+            macro.fidelity["StandardRB"] = fit["fidelity"]
+            macro.fidelity["StandardRB_alpha"] = fit["alpha"]
+            macro.fidelity["StandardRB_load_id"] = node.snapshot_idx
+            macro.fidelity["StandardRB_encoding_version"] = RB_ENCODING_VERSION
+            macro.fidelity["StandardRB_compiler"] = RB_COMPILER
+            if node.parameters.measure_leakage and node.results["leakage_results"][qp.name]["success"]:
+                macro.extras["leakage_per_2q_clifford"] = leakage_reference_for_state(node.results["leakage_results"][qp.name])
 
 
 # %% {Save_results}
 @node.run_action()
 def save_results(node: QualibrationNode[Parameters, Quam]):
     """Save the calibration results to the node."""
-    node.save()
+    save_rb_results(node)
 
 
 # %%

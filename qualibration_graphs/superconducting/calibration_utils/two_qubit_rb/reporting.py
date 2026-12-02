@@ -128,7 +128,7 @@ def _format_coherence_limit(result: BaseFitResult, *, epg: float | None, epg_std
         f"\tCoherence-limited EPG (T1/T2 floor) = "
         f"{format_fraction_pm(result.coherence_limit_epg, as_error_rate=True)}"
     ]
-    if epg is not None and result.coherence_limit_epg > 0:
+    if epg is not None and np.isfinite(epg) and result.coherence_limit_epg > 0:
         ratio = epg / result.coherence_limit_epg
         verdict = (
             "Not coherence-limited (EPG exceeds T1/T2 floor)"
@@ -157,13 +157,20 @@ def _format_srb_result(qp_name: str, r: SRBFitResult) -> str:
                 f"\t2Q Clifford Fidelity = {format_fraction_pm(r.fidelity, r.fidelity_stderr)}",
                 f"\tError Per Clifford (EPC): 1 - 2Q Clifford Fidelity = "
                 f"{format_fraction_pm(r.epc, r.epc_stderr, as_error_rate=True)}",
-                f"\tError Per Gate (EPG) = EPC / N_gates_per_Clifford = "
-                f"{format_fraction_pm(r.epc, r.epc_stderr, as_error_rate=True)} / "
-                f"{r.average_gates_per_clifford:.2f} = "
-                f"{format_fraction_pm(r.epg, r.epg_stderr, as_error_rate=True)}",
-                f"\tAvg. Gate Fidelity (1-EPG) = " f"{format_fraction_pm(r.average_gate_fidelity, r.epg_stderr)}",
             ]
         )
+        if r.average_gates_per_clifford is None:
+            lines.append("\tError Per Gate (EPG) unavailable: the gate count for this acquisition is missing.")
+        else:
+            lines.extend(
+                [
+                    f"\tError Per Gate (EPG) = EPC / N_gates_per_Clifford = "
+                    f"{format_fraction_pm(r.epc, r.epc_stderr, as_error_rate=True)} / "
+                    f"{r.average_gates_per_clifford:.2f} = "
+                    f"{format_fraction_pm(r.epg, r.epg_stderr, as_error_rate=True)}",
+                    f"\tAvg. Gate Fidelity (1-EPG) = {format_fraction_pm(r.average_gate_fidelity, r.epg_stderr)}",
+                ]
+            )
         if r.implied_cz is not None and r.implied_cz.alpha_01 is not None:
             icz = r.implied_cz
             lines.extend(
