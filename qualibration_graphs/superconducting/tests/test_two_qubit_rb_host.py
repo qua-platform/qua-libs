@@ -192,15 +192,20 @@ def test_stamp_records_the_identity_and_no_basis_switch():
     assert dataset_identity(stamped.attrs) == CURRENT_IDENTITY
 
 
+@pytest.mark.parametrize("engine", ["scipy", "netcdf4", "h5netcdf"])
 @pytest.mark.parametrize("use_input_stream", [False, True])
-def test_stamped_dataset_round_trips_through_scipy(tmp_path, use_input_stream):
+def test_stamped_dataset_round_trips_through_netcdf(tmp_path, engine, use_input_stream):
+    if engine != "scipy":
+        pytest.importorskip("netCDF4" if engine == "netcdf4" else engine)
     ds = xr.Dataset({"fit_alpha": ("qubit_pair", [0.902])})
     stamped = stamp_execution_format(ds, _node(use_input_stream=use_input_stream))
     path = tmp_path / "ds_fit.nc"
-    stamped.to_netcdf(path, engine="scipy")
-    with xr.open_dataset(path, engine="scipy") as restored:
+    stamped.to_netcdf(path, engine=engine)
+    with xr.open_dataset(path, engine=engine) as restored:
         xr.testing.assert_identical(restored, stamped)
         assert dataset_identity(restored.attrs) == CURRENT_IDENTITY
+        assert np.asarray(restored.attrs["rb_use_input_stream"]).dtype.kind in "iu"
+        assert restored.attrs["rb_use_input_stream"] == int(use_input_stream)
 
 
 def test_historical_records_map_to_their_own_identity():

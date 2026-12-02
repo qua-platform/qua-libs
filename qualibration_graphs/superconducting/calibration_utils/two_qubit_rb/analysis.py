@@ -92,7 +92,7 @@ def stamp_execution_format(ds: xr.Dataset, node: QualibrationNode) -> xr.Dataset
     ds.attrs["rb_basis_gates"] = ",".join(RB_BASIS_GATES)
     ds.attrs["rb_raw_acquisition_order"] = ",".join(STREAMED_RAW_DIMS if use_input_stream else DECLARED_RAW_DIMS)
     ds.attrs["rb_canonical_order"] = ",".join(CANONICAL_ANALYSIS_DIMS)
-    ds.attrs["rb_use_input_stream"] = use_input_stream
+    ds.attrs["rb_use_input_stream"] = int(use_input_stream)  # Portable NetCDF flag: 0 = declared, 1 = streamed.
     return ds
 
 
