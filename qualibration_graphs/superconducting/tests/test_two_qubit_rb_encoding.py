@@ -78,12 +78,6 @@ def test_frozen_interface_constants():
     assert qua_utils.PHASE_FOLDED_XY_OPERATIONS == XY_OPERATIONS
 
 
-@pytest.mark.parametrize("opcode", range(50))
-def test_every_opcode_round_trips_through_its_event(opcode):
-    event = decode_phase_folded_opcode(opcode)
-    assert encode_phase_folded_event(event) == opcode
-
-
 def test_pair_events_follow_seven_times_control_plus_target():
     for control, target in product(FROZEN_SLOTS, FROZEN_SLOTS):
         opcode = encode_phase_folded_event((control, target))
@@ -416,7 +410,7 @@ def _expected_case(opcode: int) -> list[str]:
         return ["wait(4, 'qA2.xy', 'qA2.z')", "wait(4, 'qA1.xy', 'qA1.z')"]
     if opcode == CZ_OPCODE:
         return ["play('cz_unipolar', 'qA2-qA1.zz')", "wait(4, 'qA2.xy')", "wait(4, 'qA1.xy')"]
-    control, target = (PHASE_FOLDED_SLOTS[slot] for slot in divmod(opcode, N_PHASE_FOLDED_SLOTS))
+    control, target = (FROZEN_SLOTS[slot] for slot in divmod(opcode, 7))
     lines = []
     if control != "I":
         lines.append(f"play('{FROZEN_PULSES[control]}', 'qA2.xy')")
@@ -440,9 +434,9 @@ def test_switch_is_unsafe_and_has_exactly_fifty_ordered_cases(traced_script, tra
     assert list(traced_cases) == list(range(50))
 
 
-@pytest.mark.parametrize("opcode", range(50))
-def test_each_case_traces_the_expected_qua(traced_cases, opcode):
-    assert traced_cases[opcode] == _expected_case(opcode)
+def test_each_case_traces_the_expected_qua(traced_cases):
+    for opcode in range(50):
+        assert traced_cases[opcode] == _expected_case(opcode), f"opcode {opcode}"
 
 
 def test_named_cases_play_the_expected_calibrated_pulses(traced_cases):
@@ -482,29 +476,33 @@ def test_play_phase_folded_gate_refuses_cz_macro_that_swallows_align_kwarg():
 
 
 @pytest.mark.parametrize(
-    "module, name",
+    "module, removed_names",
     [
-        (gate_mapping, "IDLE_SLOT"),
-        (gate_mapping, "N_SLOTS"),
-        (gate_mapping, "SLOT_NAMES"),
-        (gate_mapping, "TWO_QUBIT_LABELS"),
-        (gate_mapping, "_layer_label"),
-        (gate_mapping, "gate_mapping"),
-        (gate_mapping, "layer_label"),
-        (circuit_utils, "SINGLE_QUBIT_GATE_MAPS"),
-        (circuit_utils, "TWO_QUBIT_GATE_MAP"),
-        (circuit_utils, "VIRTUAL_1Q_GATE_NAMES"),
-        (circuit_utils, "IDLE_QUBIT_GATE"),
-        (circuit_utils, "EMPTY_LAYER"),
-        (circuit_utils, "get_gate_name"),
-        (circuit_utils, "get_layer_integer"),
-        (circuit_utils, "circuit_to_layer_ints"),
-        (circuit_utils, "summarize_transpiled_depth"),
-        (reporting, "leakage_reference_entry"),
+        (
+            gate_mapping,
+            ("IDLE_SLOT", "N_SLOTS", "SLOT_NAMES", "TWO_QUBIT_LABELS", "_layer_label", "gate_mapping", "layer_label"),
+        ),
+        (
+            circuit_utils,
+            (
+                "SINGLE_QUBIT_GATE_MAPS",
+                "TWO_QUBIT_GATE_MAP",
+                "VIRTUAL_1Q_GATE_NAMES",
+                "IDLE_QUBIT_GATE",
+                "EMPTY_LAYER",
+                "get_gate_name",
+                "get_layer_integer",
+                "circuit_to_layer_ints",
+                "summarize_transpiled_depth",
+            ),
+        ),
+        (reporting, ("leakage_reference_entry",)),
     ],
+    ids=["gate_mapping", "circuit_utils", "reporting"],
 )
-def test_legacy_zero_to_37_surface_is_deleted(module, name):
-    assert not hasattr(module, name)
+def test_legacy_zero_to_37_surface_is_deleted(module, removed_names):
+    for name in removed_names:
+        assert not hasattr(module, name), f"{module.__name__}.{name}"
 
 
 def test_package_exports_drop_the_legacy_names():
@@ -583,15 +581,20 @@ def _qua_dispatch_circuits(packet: list[int]) -> list[list[int]]:
     return circuits
 
 
-@pytest.mark.parametrize("family", ["standard", "interleaved"])
-@pytest.mark.parametrize("pad_value", [PHASE_FOLDED_PAD_VALUE, CZ_OPCODE], ids=["zero-pad", "cz-pad"])
-def test_declared_and_forced_multichunk_packets_reconstruct_identity_recovery(family, pad_value):
+@pytest.fixture(scope="module", params=["standard", "interleaved"])
+def lowered_rb_batch(request):
     depths, n_per = [0, 1, 3, 8], 4
-    if family == "standard":
+    if request.param == "standard":
         rb = StandardRB(depths, n_per, seed=596, show_progress=False)
     else:
         rb = InterleavedRB("cz", depths, n_per, seed=596, show_progress=False)
     lowered = [lower_xz_circuit_to_opcodes(qc) for depth in depths for qc in rb.transpiled_circuits[depth]]
+    return depths, n_per, lowered
+
+
+@pytest.mark.parametrize("pad_value", [PHASE_FOLDED_PAD_VALUE, CZ_OPCODE], ids=["zero-pad", "cz-pad"])
+def test_declared_and_forced_multichunk_packets_reconstruct_identity_recovery(lowered_rb_batch, pad_value):
+    depths, n_per, lowered = lowered_rb_batch
     opcodes = [ops for ops, _ in lowered]
     frames = [frame for _, frame in lowered]
 

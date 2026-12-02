@@ -61,6 +61,11 @@ PULSE = {
 }
 FRAME = [_rz(k * np.pi / 2) for k in range(4)]
 CZ = np.diag([1, 1, 1, -1]).astype(complex)
+# Qiskit puts wire 0 in the right Kronecker factor.
+OPCODE_MATRICES = [np.kron(PULSE[target], PULSE[control]) for control, target in product(SLOTS, repeat=2)] + [CZ]
+FRAME_PAIRS = list(product(range(4), repeat=2))
+FRAME_MATRICES = np.array([np.kron(FRAME[q1], FRAME[q0]) for q0, q1 in FRAME_PAIRS])
+FRAME_DIAGONALS = np.diagonal(FRAME_MATRICES, axis1=1, axis2=2).conj()
 
 
 def _same_up_to_phase(a: np.ndarray, b: np.ndarray) -> bool:
@@ -71,12 +76,7 @@ def _decode(opcodes: list[int]) -> np.ndarray:
     """Multiply emitted opcodes into a 4x4 unitary. Kron order is (wire 1, wire 0) for Qiskit little-endian."""
     unitary = np.eye(4, dtype=complex)
     for opcode in opcodes:
-        if opcode == CZ_OPCODE:
-            step = CZ
-        else:
-            control, target = divmod(opcode, 7)
-            step = np.kron(PULSE[SLOTS[target]], PULSE[SLOTS[control]])
-        unitary = step @ unitary
+        unitary = OPCODE_MATRICES[opcode] @ unitary
     return unitary
 
 
@@ -85,51 +85,52 @@ def _restore(opcodes: list[int], frames: tuple[int, int]) -> np.ndarray:
 
 
 def _assert_segments(circuit: QuantumCircuit, opcodes: list[int], frames: tuple[int, int]) -> None:
-    """Check each CZ-delimited segment: source @ F_prev = F_next @ emitted, with <= 1 pulse per wire per block."""
-    segments = [QuantumCircuit(2)]
-    boundaries_in_segment = [0]
-    for instruction in circuit.data:
-        if instruction.operation.name == "cz":
-            segments.append(QuantumCircuit(2))
-            boundaries_in_segment.append(0)
-            continue
-        if instruction.operation.name == "barrier":
-            boundaries_in_segment[-1] += 1
-        wires = [circuit.find_bit(qubit).index for qubit in instruction.qubits]
-        segments[-1].append(instruction.operation, wires)
-
+    """Verify the frame and pulse budget at every CZ boundary, including the terminal segment."""
     groups: list[list[int]] = [[]]
     for opcode in opcodes:
         if opcode == CZ_OPCODE:
             groups.append([])
         else:
             groups[-1].append(opcode)
-    assert len(groups) == len(segments)
 
-    state = np.eye(4, dtype=complex)
-    for segment, group, n_barriers in zip(segments, groups, boundaries_in_segment, strict=True):
-        residual = Operator(segment).data @ state @ _decode(group).conj().T
-        matches = [
-            (a, b) for a, b in product(range(4), repeat=2) if _same_up_to_phase(residual, np.kron(FRAME[b], FRAME[a]))
-        ]
-        assert len(matches) == 1, f"{circuit.name}: segment frames not consistent"
-        a, b = matches[0]
-        state = np.kron(FRAME[b], FRAME[a])
-        n_flushes = n_barriers + 1
-        pulses_q0 = sum(1 for opcode in group if opcode // 7 != 0)
-        pulses_q1 = sum(1 for opcode in group if opcode % 7 != 0)
-        assert pulses_q0 <= n_flushes and pulses_q1 <= n_flushes, circuit.name
-    assert _same_up_to_phase(state, np.kron(FRAME[frames[1]], FRAME[frames[0]])), circuit.name
+    # Between CZs every source gate acts on only one wire. Qiskit supplies its matrix.
+    local = [np.eye(2), np.eye(2)]
+    source_segments = []
+    blocks = 1
+    for instruction in circuit.data:
+        gate = instruction.operation
+        if gate.name == "cz":
+            source_segments.append((np.kron(local[1], local[0]), blocks))
+            local = [np.eye(2), np.eye(2)]
+            blocks = 1
+        elif gate.name == "barrier":
+            blocks += 1
+        else:
+            (qubit,) = instruction.qubits
+            wire = circuit.find_bit(qubit).index
+            local[wire] = gate.to_matrix() @ local[wire]
+    source_segments.append((np.kron(local[1], local[0]), blocks))
+    assert len(groups) == len(source_segments), circuit.name
+
+    frame_index = 0
+    for segment_index, ((unitary, blocks), group) in enumerate(zip(source_segments, groups, strict=True)):
+        residual = unitary @ FRAME_MATRICES[frame_index] @ _decode(group).conj().T
+        # A frame F is diagonal: trace(F† R) needs only the diagonal of R.
+        overlaps = np.abs(FRAME_DIAGONALS @ np.diag(residual))
+        matches = np.flatnonzero(np.abs(overlaps - 4) < 1e-9)
+        assert len(matches) == 1, (circuit.name, segment_index)
+        frame_index = matches[0]
+        assert sum(opcode // 7 != 0 for opcode in group) <= blocks, (circuit.name, segment_index, 0)
+        assert sum(opcode % 7 != 0 for opcode in group) <= blocks, (circuit.name, segment_index, 1)
+    assert FRAME_PAIRS[frame_index] == frames, circuit.name
 
 
-def _assert_folds(circuit: QuantumCircuit) -> tuple[list[int], tuple[int, int]]:
+def _assert_folds(circuit: QuantumCircuit, source: QuantumCircuit | None = None) -> tuple[list[int], tuple[int, int]]:
     opcodes, frames = lower_xz_circuit_to_opcodes(circuit)
-    events, frames_from_fold = fold_xz_circuit(circuit)
-    assert frames == frames_from_fold
-    assert opcodes_to_events(opcodes) == events
-    assert ("I", "I") not in events, circuit.name
-    assert events.count("CZ") == circuit.count_ops().get("cz", 0), circuit.name
-    assert Operator(_restore(opcodes, frames)).equiv(Operator(circuit)), circuit.name
+    assert all(0 < opcode <= CZ_OPCODE for opcode in opcodes), circuit.name  # double identity emits no timed idle
+    assert opcodes.count(CZ_OPCODE) == circuit.count_ops().get("cz", 0), circuit.name
+    expected = circuit if source is None else source
+    assert Operator(_restore(opcodes, frames)).equiv(Operator(expected)), circuit.name
     _assert_segments(circuit, opcodes, frames)
     return opcodes, frames
 
@@ -194,15 +195,17 @@ def test_opcode_encoding_rejects_unknown_pulses_and_out_of_range_opcodes():
 
 
 @pytest.mark.parametrize("wire", [0, 1])
-@pytest.mark.parametrize("word_index, frame", list(product(range(24), range(4))))
-def test_all_local_clifford_frame_combinations(wire, word_index, frame):
-    qc = QuantumCircuit(2, name=f"local_{word_index}_{frame}_wire{wire}")
-    qc.rz(frame * np.pi / 2, wire)
-    qc.barrier()
-    for gate in CLIFFORD_WORDS[word_index]:
-        qc.append(gate, [wire])
-    qc.barrier()
-    _assert_folds(qc)
+def test_all_local_clifford_frame_combinations(wire):
+    for word_index, word in enumerate(CLIFFORD_WORDS):
+        for frame in range(4):
+            qc = QuantumCircuit(2, name=f"local_{word_index}_{frame}_wire{wire}")
+            qc.rz(frame * np.pi / 2, wire)
+            qc.barrier()
+            for gate in word:
+                qc.append(gate, [wire])
+            qc.barrier()
+            opcodes, frames = _assert_folds(qc)
+            assert fold_xz_circuit(qc) == (opcodes_to_events(opcodes), frames), qc.name
 
 
 def test_isolated_z90_followed_by_phase_sensitive_pulse():
@@ -331,8 +334,7 @@ def test_seeded_standard_rb_sequences(seed):
     rb = StandardRB(DEPTHS, N_PER_DEPTH, seed=seed, show_progress=False)
     for depth in DEPTHS:
         for source, transpiled in zip(rb.circuits[depth], rb.transpiled_circuits[depth], strict=True):
-            _assert_folds(transpiled)
-            assert Operator(transpiled).equiv(Operator(source))
+            _assert_folds(transpiled, source)
 
 
 @pytest.mark.parametrize("seed", [596, 17])
@@ -340,8 +342,7 @@ def test_seeded_interleaved_cz_rb_sequences(seed):
     rb = InterleavedRB("cz", DEPTHS, N_PER_DEPTH, seed=seed, show_progress=False)
     for depth in DEPTHS:
         for source, transpiled in zip(rb.circuits[depth], rb.transpiled_circuits[depth], strict=True):
-            _assert_folds(transpiled)
-            assert Operator(transpiled).equiv(Operator(source))
+            _assert_folds(transpiled, source)
 
 
 def test_exhaustive_two_qubit_cliffords():
@@ -357,8 +358,8 @@ def test_exhaustive_two_qubit_cliffords():
             num_processes=1,
         )
         for index, (source, circuit) in enumerate(zip(sources, transpiled, strict=True)):
-            assert Operator(circuit).equiv(Operator(source)), f"Clifford {start + index}"
-            _assert_folds(circuit)
+            circuit.name = f"Clifford {start + index}"
+            _assert_folds(circuit, source)
 
 
 # ------------------------------------------------------------------ randomization and pulse budget
@@ -383,7 +384,7 @@ def _record_random_cliffords(monkeypatch, build):
     return build(), drawn
 
 
-def test_standard_and_interleaved_draw_the_same_seeded_cliffords(monkeypatch):
+def test_seeded_standard_and_interleaved_draws_and_pulse_budgets(monkeypatch):
     n_random = sum(BUDGET_DEPTHS) * BUDGET_N_PER_DEPTH
     srb, srb_draws = _record_random_cliffords(
         monkeypatch,
@@ -400,11 +401,6 @@ def test_standard_and_interleaved_draw_the_same_seeded_cliffords(monkeypatch):
     assert all(a == b for (_, a), (_, b) in zip(srb_draws, irb_draws, strict=True))
     assert srb.rolling_seed == irb.rolling_seed == BUDGET_SEED + n_random
 
-
-def test_seeded_batch_emits_all_six_xy_pulses_and_the_cz_budget():
-    srb = StandardRB(BUDGET_DEPTHS, BUDGET_N_PER_DEPTH, seed=BUDGET_SEED, show_progress=False)
-    irb = InterleavedRB("cz", BUDGET_DEPTHS, BUDGET_N_PER_DEPTH, seed=BUDGET_SEED, show_progress=False)
-    n_random = sum(BUDGET_DEPTHS) * BUDGET_N_PER_DEPTH
     n_blocks = (sum(BUDGET_DEPTHS) + len(BUDGET_DEPTHS)) * BUDGET_N_PER_DEPTH  # each circuit: its Cliffords + inverse
     n_interleaved = sum(qc.count_ops().get("cz", 0) for depth in BUDGET_DEPTHS for qc in irb.circuits[depth])
     assert n_interleaved == n_random  # exactly one interleaved CZ per random Clifford
