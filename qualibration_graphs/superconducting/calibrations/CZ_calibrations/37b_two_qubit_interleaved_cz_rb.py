@@ -81,8 +81,9 @@ Prerequisites:
     - Having set the appropriate flux bias points for the qubit pair.
     - Having calibrated the qubit frequencies and coupling strength.
     - Having a recent reference Standard RB run (37a_two_qubit_standard_rb) for the same operation, acquired with the
-      current encoding. Its ``StandardRB_encoding_version`` and ``StandardRB_compiler`` are checked before acquisition.
-      Runs that predate these stamps are rejected: rerun 37a.
+      current encoding. Before collecting shots, 37b checks each pair's saved 37a fit, or its CZ macro reference
+      when the saved pair fit is unavailable. The fit must supply a usable decay and matching encoding.
+      Waveform simulation can run without a 37a reference.
     - For measure_leakage: a 37a run with measure_leakage=True for the same operation (without it,
       only the leakage per interleaved Clifford is reported), and a calibrated g/e/f readout. Its
       survival fit is also the reference for this run's CZ fidelity, so both use the same readout.
@@ -131,7 +132,8 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     node.log(f"Circuit depths: {circuit_depths}")
 
     node.namespace["qubit_pairs"] = qubit_pairs = get_qubit_pairs(node)
-    require_standard_rb_compatible(node, qubit_pairs)
+    if not node.parameters.simulate:
+        require_standard_rb_compatible(node, qubit_pairs)
     if node.parameters.measure_leakage:
         validate_leakage_run(node, qubit_pairs)
 

@@ -8,6 +8,7 @@ to ``fidelity.py``.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 import numpy as np
 import xarray as xr
@@ -179,29 +180,25 @@ def _fitted_curve_dataarray(circuit_depths, fit_params) -> xr.DataArray:
     return xr.DataArray(fitted_curve, dims=["circuit_depth"], coords={"circuit_depth": circuit_depths})
 
 
-def _standard_rb_reference(node: QualibrationNode, qp_name: str) -> dict:
-    """The 37a Standard RB reference 37b compares against: ``alpha``, ``fidelity``, ``load_id``, ``identity``.
+@dataclass(frozen=True)
+class _StandardRBReference:
+    identity: RBIdentity | None
+    alpha: float | None
+    alpha_stderr: float | None
+    epc: float | None
+    overlay: dict | None = None
+    success: bool = True
 
-    A leakage run (any readout or reset) writes the same ``StandardRB*`` as a normal one: the RB decay
-    does not depend on the readout. ``identity`` is ``None`` for a 37a run that predates the encoding stamps.
-    """
-    fidelity_dict = node.machine.qubit_pairs[qp_name].macros[node.parameters.operation].fidelity
-    return {
-        "alpha": fidelity_dict.get("StandardRB_alpha"),
-        "fidelity": fidelity_dict.get("StandardRB"),
-        "load_id": fidelity_dict.get("StandardRB_load_id"),
-        "identity": stamped_identity(
-            fidelity_dict.get("StandardRB_encoding_version"),
-            fidelity_dict.get("StandardRB_compiler"),
-            fidelity_dict.get("StandardRB_single_qubit_basis"),
-        ),
-        "source": "StandardRB_alpha (run 37a_two_qubit_standard_rb first)",
-    }
+    def decay_issue(self) -> str | None:
+        if not self.success:
+            return "the saved 37a fit failed"
+        if self.alpha is None or not (0 < self.alpha <= 1):
+            return f"the 37a decay must be in (0, 1], got {self.alpha!r}"
+        return None
 
 
-def _try_load_standard_rb_overlay(node: QualibrationNode, qp_name: str) -> dict | None:
-    """Load saved 37a ``ds_fit`` for interleaved overlay plots (no refit)."""
-    standard_rb_load_id = _standard_rb_reference(node, qp_name)["load_id"]
+def _saved_standard_rb_fit(node: QualibrationNode, qp_name: str, standard_rb_load_id: int | None) -> xr.Dataset | None:
+    """Read the saved 37a fit for this pair, if available."""
     if standard_rb_load_id is None:
         return None
 
@@ -211,37 +208,23 @@ def _try_load_standard_rb_overlay(node: QualibrationNode, qp_name: str) -> dict 
         node.log(f"Could not load StandardRB overlay for {qp_name}: failed to read saved node data ({exc}).")
         return None
 
-    if ds_fit is None or qp_name not in ds_fit.qubit_pair.values:
+    if ds_fit is None or "qubit_pair" not in ds_fit.coords or qp_name not in ds_fit.qubit_pair.values:
         node.log(
             f"Could not load StandardRB overlay for {qp_name}: "
             f"saved 37a run {standard_rb_load_id} has no ds_fit for this pair."
         )
         return None
 
-    fr = ds_fit.sel(qubit_pair=qp_name)
-    if "survival_probability" not in fr or "fitted_curve" not in fr or "fit_alpha" not in fr:
-        node.log(
-            f"Could not load StandardRB overlay for {qp_name}: "
-            f"saved 37a ds_fit is missing survival or fit variables."
-        )
+    return ds_fit.sel(qubit_pair=qp_name)
+
+
+def _standard_rb_overlay(fr: xr.Dataset) -> dict | None:
+    """The reference can supply a decay even if its plotting arrays were not saved."""
+    if not {"survival_probability", "fitted_curve", "fit_alpha"}.issubset(fr):
         return None
-
-    alpha_stderr = np.nan
-    if "alpha_stderr" in fr and np.isfinite(fr.alpha_stderr.values):
-        alpha_stderr = float(fr.alpha_stderr.values)
-
-    epc_reference = None
-    if "epc" in fr and np.isfinite(fr.epc.values):
-        epc_reference = float(fr.epc.values)
-
     optional = lambda key: np.asarray(fr[key].values, dtype=float) if key in fr else None  # noqa: E731
 
     return {
-        "identity": stamped_identity(
-            ds_fit.attrs.get("rb_encoding_version"),
-            ds_fit.attrs.get("rb_compiler"),
-            ds_fit.attrs.get("rb_single_qubit_basis"),
-        ),
         "circuit_depth": np.asarray(fr.circuit_depth.values, dtype=float),
         "survival": np.asarray(fr.survival_probability.values, dtype=float),
         "survival_stderr": optional("survival_stderr"),
@@ -254,33 +237,46 @@ def _try_load_standard_rb_overlay(node: QualibrationNode, qp_name: str) -> dict 
         "fit_amplitude": float(optional("fit_amplitude")) if "fit_amplitude" in fr else np.nan,
         "fit_offset": float(optional("fit_offset")) if "fit_offset" in fr else np.nan,
         "alpha": float(fr.fit_alpha.values),
-        "alpha_stderr": alpha_stderr,
-        "epc_reference": epc_reference,
+        "alpha_stderr": float(fr.alpha_stderr.values) if "alpha_stderr" in fr else np.nan,
     }
 
 
-def _resolve_irb_reference(
-    node: QualibrationNode, qp_name: str, overlay: dict | None
-) -> tuple[float, float | None, float | None]:
-    """Resolve reference Standard RB alpha and EPC for interleaved analysis.
+def _finite_scalar(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if np.isfinite(number) else None
 
-    Prefer saved 37a ``ds_fit`` overlay; fall back to QUAM (see :func:`_standard_rb_reference`).
-    """
-    if overlay is not None:
-        alpha_stderr = overlay.get("alpha_stderr")
-        stderr = (
-            float(alpha_stderr) if alpha_stderr is not None and np.isfinite(alpha_stderr) and alpha_stderr > 0 else None
-        )
-        return float(overlay["alpha"]), stderr, overlay.get("epc_reference")
 
-    reference = _standard_rb_reference(node, qp_name)
-    if reference["alpha"] is None:
-        raise KeyError(
-            f"Qubit pair {qp_name}: missing reference in macros[{node.parameters.operation!r}].fidelity: "
-            f"{reference['source']} for this operation."
+def _resolve_irb_reference(node: QualibrationNode, qp_name: str) -> _StandardRBReference:
+    """Use the saved pair fit when present, otherwise the reference stored on its CZ macro."""
+    state = node.machine.qubit_pairs[qp_name].macros[node.parameters.operation].fidelity
+    fr = _saved_standard_rb_fit(node, qp_name, state.get("StandardRB_load_id"))
+    if fr is not None:
+        attrs = fr.attrs
+        stderr = _finite_scalar(fr.get("alpha_stderr"))
+        return _StandardRBReference(
+            identity=stamped_identity(
+                attrs.get("rb_encoding_version"), attrs.get("rb_compiler"), attrs.get("rb_single_qubit_basis")
+            ),
+            alpha=_finite_scalar(fr.get("fit_alpha")),
+            alpha_stderr=stderr if stderr is not None and stderr > 0 else None,
+            epc=_finite_scalar(fr.get("epc")),
+            success=bool(fr["success"].item()) if "success" in fr else True,
+            overlay=_standard_rb_overlay(fr),
         )
-    epc_reference = 1 - float(reference["fidelity"]) if reference["fidelity"] is not None else None
-    return float(reference["alpha"]), None, epc_reference
+    fidelity_value = _finite_scalar(state.get("StandardRB"))
+    return _StandardRBReference(
+        identity=stamped_identity(
+            state.get("StandardRB_encoding_version"),
+            state.get("StandardRB_compiler"),
+            state.get("StandardRB_single_qubit_basis"),
+        ),
+        alpha=_finite_scalar(state.get("StandardRB_alpha")),
+        alpha_stderr=None,
+        epc=1 - fidelity_value if fidelity_value is not None else None,
+    )
 
 
 def _assign_standard_rb_overlay(da: xr.Dataset, overlay: dict | None) -> xr.Dataset:
@@ -401,39 +397,25 @@ def _reference_identity_usable(
 
 
 def require_standard_rb_compatible(node: QualibrationNode, qubit_pairs) -> None:
-    """Before acquisition: refuse a 37a reference stored under another encoding.
-
-    An unstamped reference is logged here and rejected again after the fit.
-    """
+    """Resolve and retain a usable 37a reference for every pair before opening a live job."""
+    references = {}
     for qp in qubit_pairs:
-        reference = _standard_rb_reference(node, qp.name)
-        if reference["alpha"] is None:
-            continue
-        identity = reference["identity"]
-        if identity is not None and identity != CURRENT_IDENTITY:
+        try:
+            reference = _resolve_irb_reference(node, qp.name)
+        except (TypeError, ValueError, KeyError, OverflowError) as exc:
             raise ValueError(
-                f"Qubit pair {qp.name}: the stored 37a Standard RB reference is {describe_identity(identity)}, but "
-                f"this run needs {describe_identity(CURRENT_IDENTITY)}. Rerun 37a_two_qubit_standard_rb before 37b."
+                f"Qubit pair {qp.name}: cannot read its 37a reference ({exc}). Rerun 37a before 37b."
+            ) from exc
+        issue = reference.decay_issue()
+        if issue is None and reference.identity != CURRENT_IDENTITY:
+            issue = (
+                f"the 37a reference is {describe_identity(reference.identity)} and 37b needs "
+                f"{describe_identity(CURRENT_IDENTITY)}"
             )
-        if identity is None:
-            node.log(
-                f"Qubit pair {qp.name}: the stored 37a reference is unstamped (legacy run); the interleaved fidelity "
-                "will be rejected. Rerun 37a to use it."
-            )
-
-
-def _standard_rb_identity_matches(
-    node: QualibrationNode,
-    qp_name: str,
-    overlay: dict | None,
-    identity: RBIdentity | None,
-) -> bool:
-    """The 37a Standard RB reference identity check: the saved ``ds_fit`` stamp if loaded, else the state stamp."""
-    reference = _standard_rb_reference(node, qp_name)
-    if overlay is None and reference["alpha"] is None:
-        return True  # no reference at all: _resolve_irb_reference raises the missing-reference error
-    reference_identity = overlay["identity"] if overlay is not None else reference["identity"]
-    return _reference_identity_usable(node, qp_name, reference_identity, identity, "37a Standard RB reference")
+        if issue:
+            raise ValueError(f"Qubit pair {qp.name}: {issue}. Rerun 37a_two_qubit_standard_rb before 37b.")
+        references[qp.name] = reference
+    node.namespace["standard_rb_references"] = references
 
 
 def fit_irb_pair(da: xr.Dataset, node: QualibrationNode, qp_name: str, *, identity: RBIdentity | None) -> xr.Dataset:
@@ -442,13 +424,32 @@ def fit_irb_pair(da: xr.Dataset, node: QualibrationNode, qp_name: str, *, identi
     ``identity`` is the encoding of the dataset. The CZ fidelity is computed only against a 37a reference carrying
     the same identity.
     """
-    overlay = _try_load_standard_rb_overlay(node, qp_name)
-    reference_usable = _standard_rb_identity_matches(node, qp_name, overlay, identity)
+    # A fresh run uses exactly the reference it checked. Snapshot analysis resolves from its acquisition machine.
+    reference = node.namespace.get("standard_rb_references", {}).get(qp_name)
+    if reference is None or getattr(node.parameters, "load_data_id", None) is not None:
+        reference = _resolve_irb_reference(node, qp_name)
+    if reference.alpha is None and reference.overlay is None:
+        raise KeyError(f"Qubit pair {qp_name}: missing StandardRB_alpha for {node.parameters.operation}. Rerun 37a.")
+    reference_usable = _reference_identity_usable(
+        node, qp_name, reference.identity, identity, "37a Standard RB reference"
+    )
+    issue = REFERENCE_IDENTITY_SKIPPED_ISSUE
     if reference_usable:
-        standard_rb_alpha, standard_rb_alpha_stderr, epc_reference = _resolve_irb_reference(node, qp_name, overlay)
+        decay_issue = reference.decay_issue()
+        if decay_issue:
+            issue = f"Qubit pair {qp_name}: {decay_issue}. Rerun 37a before 37b."
+            node.log(issue)
+            reference_usable = False
+    if reference_usable:
+        standard_rb_alpha, standard_rb_alpha_stderr, epc_reference = (
+            reference.alpha,
+            reference.alpha_stderr,
+            reference.epc,
+        )
+        overlay = reference.overlay
     else:
-        overlay = None
         standard_rb_alpha, standard_rb_alpha_stderr, epc_reference = np.nan, None, None
+        overlay = None
 
     stats = _fit_survival_for_pair(da)
     circuit_depths, survival_vals, stderr_vals = stats["circuit_depths"], stats["survival_vals"], stats["stderr_vals"]
@@ -487,7 +488,7 @@ def fit_irb_pair(da: xr.Dataset, node: QualibrationNode, qp_name: str, *, identi
             irb = fidelity.IRBFidelity(
                 fidelity=np.nan, fidelity_stderr=None, epc=np.nan, epc_stderr=None, epg=np.nan, epg_stderr=None
             )
-            success, fit_issues = False, (REFERENCE_IDENTITY_SKIPPED_ISSUE,)
+            success, fit_issues = False, (issue,)
 
     fitted_curve_da = _fitted_curve_dataarray(circuit_depths, fit_params)
 

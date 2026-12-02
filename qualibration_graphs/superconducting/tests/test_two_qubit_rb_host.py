@@ -630,6 +630,7 @@ def _irb_node(fidelity: dict):
     macro = SimpleNamespace(fidelity=fidelity, extras={})
     node = SimpleNamespace(
         parameters=SimpleNamespace(operation="cz_unipolar"),
+        namespace={},
         machine=SimpleNamespace(qubit_pairs={"qA2-qA1": SimpleNamespace(macros={"cz_unipolar": macro})}),
         log=logs.append,
     )
@@ -694,14 +695,11 @@ def test_require_standard_rb_compatible_refuses_another_encoding_before_acquisit
         require_standard_rb_compatible(node, [SimpleNamespace(name="qA2-qA1")])
 
 
-def test_require_standard_rb_compatible_accepts_the_current_identity_and_logs_unstamped():
+def test_require_standard_rb_compatible_accepts_the_current_identity():
     pairs = [SimpleNamespace(name="qA2-qA1")]
     node, logs = _irb_node(dict(V5_REFERENCE))
     require_standard_rb_compatible(node, pairs)
     assert logs == []
-    node, logs = _irb_node({"StandardRB_alpha": 0.97})
-    require_standard_rb_compatible(node, pairs)
-    assert len(logs) == 1 and "unstamped" in logs[0]
 
 
 # ------------------------------------------------------------------- historical NetCDF records (v3 XY, v4 XZ)
@@ -820,6 +818,106 @@ def _snapshot_node(load_id):
     return node, pair
 
 
+def _irb_acquisition(monkeypatch, *, simulate=False):
+    node, pair = _snapshot_node(None)
+    node.parameters.simulate = simulate
+    node.parameters.interval_spacing = "linear"
+    node.parameters.num_intervals = 2
+    node.parameters.max_circuit_depth = 1
+    node.parameters.num_shots = 8
+    node.results = {}
+    node.machine.connect = Mock()
+    node.machine.generate_config = Mock()
+    monkeypatch.setattr("calibration_utils.two_qubit_rb.try_load", lambda *args: {"circuits_as_ints": [[]] * 8})
+    monkeypatch.setattr("calibration_utils.two_qubit_rb.QuaProgramHandler", MagicMock())
+    return node, pair
+
+
+@pytest.mark.parametrize(
+    "state,saved",
+    [
+        ({}, None),
+        ({"StandardRB_alpha": 0.98}, None),
+        ({**V5_REFERENCE, "StandardRB_encoding_version": 4, "StandardRB_compiler": "virtual_z"}, None),
+        ({**V5_REFERENCE, "StandardRB_alpha": np.nan}, None),
+        ({**V5_REFERENCE, "StandardRB_alpha": 0.0}, None),
+        ({**V5_REFERENCE, "StandardRB_load_id": 11}, _saved_ds_fit({"rb_single_qubit_basis": "XZ"})),
+        ({**V5_REFERENCE, "StandardRB_load_id": 11}, _saved_ds_fit({})),
+        ({**V5_REFERENCE, "StandardRB_load_id": 11}, _saved_ds_fit({"rb_single_qubit_basis": "XZ"})[["fit_alpha"]]),
+        (
+            {**V5_REFERENCE, "StandardRB_load_id": 11},
+            _saved_ds_fit({"rb_encoding_version": 5, "rb_compiler": RB_COMPILER}).assign(
+                success=("qubit_pair", [False])
+            ),
+        ),
+    ],
+    ids=[
+        "missing",
+        "unstamped",
+        "historical",
+        "nan",
+        "zero",
+        "saved-historical",
+        "saved-unstamped",
+        "saved-historical-no-curve",
+        "saved-failed",
+    ],
+)
+def test_37b_stops_before_connect_if_any_pair_lacks_a_usable_reference(monkeypatch, state, saved):
+    node, pair = _irb_acquisition(monkeypatch)
+    good = deepcopy(pair)
+    good.name = "good-pair"
+    good.macros[node.parameters.operation].fidelity.update(V5_REFERENCE)
+    node.machine.qubit_pairs[good.name] = good
+    node.parameters.qubit_pairs = [good.name, pair.name]
+    pair.macros[node.parameters.operation].fidelity.update(state)
+    monkeypatch.setattr(fit_utils, "load_saved_ds_fit", lambda _: saved)
+    node.machine.connect.side_effect = AssertionError(
+        "37b attempted a hardware connection before rejecting the reference"
+    )
+    with pytest.raises(ValueError, match=f"{pair.name}.*Rerun 37a"):
+        _run_rb_actions(monkeypatch, node, IRB_SCRIPT, {"create_qua_program", "execute_qua_program"})
+    node.machine.connect.assert_not_called()
+
+
+@pytest.mark.parametrize("use_saved", [True, False], ids=["saved-fit", "machine-fallback"])
+def test_37b_fit_uses_the_reference_checked_before_acquisition(monkeypatch, use_saved):
+    node, pair = _irb_acquisition(monkeypatch)
+    state = pair.macros[node.parameters.operation].fidelity
+    state.update(V5_REFERENCE, StandardRB_alpha=0.985, StandardRB_load_id=42)
+    saved = _saved_ds_fit({"rb_encoding_version": 5, "rb_compiler": RB_COMPILER})
+    read_reference = Mock(return_value=saved if use_saved else None)
+    monkeypatch.setattr(fit_utils, "load_saved_ds_fit", read_reference)
+
+    _run_rb_actions(monkeypatch, node, IRB_SCRIPT, {"create_qua_program"})
+    assert "qua_program" in node.namespace
+    state["StandardRB_alpha"] = 0.5
+    read_reference.return_value = _saved_ds_fit({"rb_single_qubit_basis": "XY"})
+    node.results["ds_raw"] = _historical_raw({"rb_encoding_version": 5, "rb_compiler": RB_COMPILER})
+    node.parameters.fidelity_threshold = None
+    _run_rb_actions(monkeypatch, node, IRB_SCRIPT, {"analyse_data"})
+    fit = node.results["ds_fit"].sel(qubit_pair=pair.name)
+    assert float(fit.standard_rb_alpha) == pytest.approx(0.97 if use_saved else 0.985)
+    assert float(fit.fidelity) == pytest.approx(1 - 0.75 * (1 - float(fit.fit_alpha / fit.standard_rb_alpha)))
+    read_reference.assert_called_once_with(42)
+
+
+@pytest.mark.parametrize(
+    "state", [{}, {"StandardRB_alpha": 0.97, "StandardRB_single_qubit_basis": "XZ"}], ids=["missing", "older-encoding"]
+)
+def test_37b_waveform_simulation_reaches_simulator_without_a_usable_37a_reference(monkeypatch, state):
+    node, pair = _irb_acquisition(monkeypatch, simulate=True)
+    simulate = Mock(return_value=(None, None, Mock(to_dict=lambda: {"ports": []})))
+    monkeypatch.setattr("qualibration_libs.runtime.simulate_and_plot", simulate)
+    read_reference = Mock()
+    monkeypatch.setattr(fit_utils, "load_saved_ds_fit", read_reference)
+    pair.macros[node.parameters.operation].fidelity.update(state, StandardRB_load_id=42)
+    _run_rb_actions(monkeypatch, node, IRB_SCRIPT, {"create_qua_program", "simulate_qua_program"})
+    simulate.assert_called_once()
+    read_reference.assert_not_called()
+    assert node.results["simulation"]["wf_report"] == {"ports": []}
+
+
 @pytest.mark.parametrize(
     "stamp,legacy_basis,stored_count,current_cache,expected",
     [
@@ -832,7 +930,16 @@ def _snapshot_node(load_id):
         ({"rb_encoding_version": 4, "rb_compiler": "other"}, "XZ", None, True, None),
         ({"rb_encoding_version": 5, "rb_compiler": RB_COMPILER}, "XZ", None, True, 3),
     ],
-    ids=["v4", "v3-version-only", "stored-count", "legacy-cache-miss", "no-caches", "unstamped", "other-compiler", "v5"],
+    ids=[
+        "v4",
+        "v3-version-only",
+        "stored-count",
+        "legacy-cache-miss",
+        "no-caches",
+        "unstamped",
+        "other-compiler",
+        "v5",
+    ],
 )
 def test_srb_snapshot_uses_only_its_own_counts(
     monkeypatch, tmp_path, stamp, legacy_basis, stored_count, current_cache, expected
@@ -900,6 +1007,7 @@ def test_only_acquisition_publishes_rb_state(monkeypatch, script, load_id):
         assert (macro.fidelity, macro.extras) == before
         saved_reference = Mock(return_value=_saved_ds_fit({"rb_encoding_version": 5, "rb_compiler": RB_COMPILER}))
         monkeypatch.setattr(fit_utils, "load_saved_ds_fit", saved_reference)
+        node.parameters.load_data_id = None  # next live 37b acquisition
         require_standard_rb_compatible(node, [pair])
         fit = fit_irb_pair(_survival_dataset(), node, pair.name, identity=CURRENT_IDENTITY)
         saved_reference.assert_called_once_with(42)
