@@ -30,7 +30,7 @@ Hardware falls into two workflows:
    - [Choosing the flux-pulse shape](#choosing-the-flux-pulse-shape)
 4. [Verification & benchmarking](#4-verification--benchmarking)
    - [Readout characterisation (35, 38)](#readout-characterisation-35-38)
-   - [Two-qubit gate quality (36, 37a, 37b)](#two-qubit-gate-quality-36-37a-37b)
+   - [Two-qubit gate quality (36, 37a, 37b, 37c)](#two-qubit-gate-quality-36-37a-37b-37c)
    - [Multi-qubit validation (39a, 39b)](#multi-qubit-validation-39a-39b)
 5. [Reading results and iterating](#5-reading-results-and-iterating)
    - [Symptoms and where to go back to](#symptoms-and-where-to-go-back-to)
@@ -268,6 +268,7 @@ The whole pipeline, both architectures and both halves:
           |
   Stage 5 |  35 --> 36                                Bell tomography
           |  37a --> 37b                              RB reference --> CZ fidelity
+          |  37c                                      CZ fidelity, coherent vs incoherent
           |  38 --> 39a --> 39b                       multi-qubit GHZ
 ```
 
@@ -425,11 +426,12 @@ The default populate in this folder currently attaches three of them as CZ macro
 
 Nothing in Stages 1–4 measures gate fidelity — each node optimises its own local objective and declares success on its own fit. This chapter is where you find out whether the gate is actually good, and it is the only part that reports a fidelity.
 
-The three tracks are independent of one another; run whichever answer you need.
+The four tracks are independent of one another; run whichever answer you need.
 
 ```text
   35  two-qubit confusion matrix  -->  36  Bell-state tomography
   37a standard RB (reference)     -->  37b interleaved CZ RB
+  37c CAFE (standalone)
   38  N-qubit confusion matrix    -->  39a GHZ Z-basis  -->  39b GHZ tomography
 ```
 
@@ -457,7 +459,7 @@ Left is the measured (correlated) matrix; right is the tensor product of the two
 
 Rows are prepared states, columns measured; the diagonal is correct assignment. The dominant off-diagonal weight sits in the single-bit-flip entries, as expected from per-qubit readout error, and the reset type in the title matters because thermal reset leaves more residual excitation than active reset. Each row must sum to 1 within 0.05 or the node fails — that is a shape check on the matrix, not a verdict on readout quality.
 
-## Two-qubit gate quality (36, 37a, 37b)
+## Two-qubit gate quality (36, 37a, 37b, 37c)
 
 [**36**, Bell-state tomography](./36_bell_state_tomography.py) prepares a Bell state with the calibrated CZ, applies a full set of tomography rotations on both qubits, and reconstructs the density matrix. It reports **fidelity** against the target Bell state and **purity**, under two mitigation options — Kron (tensor product of per-qubit matrices) and Joint (the measured two-qubit matrix from 35). Comparing the two tells you how much of your infidelity is readout crosstalk rather than gate error. Node 35 is a **hard** prerequisite: 36 will not run without a valid two-qubit confusion matrix.
 
@@ -480,6 +482,20 @@ Set a **fidelity threshold** on 37b to the CZ fidelity you are targeting. Left u
 For deep or numerous sequences, stream the circuits to the OPX rather than holding them all in program memory.
 
 **Report the interleaved number as your CZ fidelity.** Bell fidelity is the sanity check; interleaved RB is the figure of merit.
+
+[**37c**, CZ CAFE](./37c_cz_cafe.py) (Context Aware Fidelity Estimation, Debroy et al., [arXiv:2303.17565](https://arxiv.org/abs/2303.17565)) measures the CZ fidelity without random Cliffords and also splits the error into **coherent** and **incoherent** parts. Each of the 16 states of a two-qubit SIC set is prepared, the CZ cycle is repeated $n$ times, and the state the ideal cycle would have produced is undone before measuring $P(\vert 00\rangle)$. Averaged over the 16 states, that is the fidelity of $n$ cycles. Coherent errors grow as $n^2$ and incoherent errors as $n$, so a fit versus $n$ separates them and removes SPAM.
+
+<p align="center">
+   <img src="../.img/figure_cz_cafe.png" width="464" height="397" alt="CAFE average gate fidelity versus cycle repetitions n for one qubit pair, with the fit and the reported fidelity, incoherent limit and coherent limit">
+</p>
+
+Average gate fidelity falls with the number of CZ cycles $n$. The curvature of the fit is the coherent ($n^2$) part and the initial slope the incoherent ($n$) part; the value at $n=0$ is SPAM and is divided out. The box reports the cycle fidelity $F$ with its uncertainty, and the two limits: the fidelity you would reach if only incoherent errors remained, and if only coherent errors remained. Here the incoherent limit (99.75 %) is close to $F$ (99.73 %), so this gate is limited by incoherent error.
+
+- The **`cafe`** variant repeats the bare CZ. The **`decaf`** variant adds an X on both qubits after each CZ, which echoes out single-qubit phase errors and low-frequency Z noise; comparing the two shows how much of the coherent error is single-qubit phase.
+- A large **coherent** error means the gate is miscalibrated and sends you back to Stages 3–4. A dominant **incoherent** error means the gate is limited by decoherence or leakage, and recalibration will not fix it.
+- With `reference_unitary="characterized"`, the undo step uses an fSim model built from the per-pair angles `[Δθ, Δγ, Δφ]` in `characterized_angles`. The coherent error then measures how well that model predicts the gate.
+
+37c needs only calibrated single-qubit gates, the CZ and state-discriminating readout (GEF readout if `record_leakage=True`); it does not depend on 37a/37b. It stores its result under `fidelity["CAFE"]` (and `["DECAF"]`) on the CZ macro.
 
 ## Multi-qubit validation (39a, 39b)
 
@@ -546,6 +562,7 @@ If the 1Q layer has also drifted, fix that first (see [1Q retuning](../1Q_calibr
 | **36**  | [`36_bell_state_tomography.py`](./36_bell_state_tomography.py)                                 |       ✓       |        ✓        | Benchmark           |
 | **37a** | [`37a_two_qubit_standard_rb.py`](./37a_two_qubit_standard_rb.py)                               |       ✓       |        ✓        | Benchmark           |
 | **37b** | [`37b_two_qubit_interleaved_cz_rb.py`](./37b_two_qubit_interleaved_cz_rb.py)                   |       ✓       |        ✓        | Benchmark           |
+| **37c** | [`37c_cz_cafe.py`](./37c_cz_cafe.py)                                                           |       ✓       |        ✓        | Benchmark           |
 | **38**  | [`38_n_qubit_confusion_matrix.py`](./38_n_qubit_confusion_matrix.py)                           |       ✓       |        ✓        | Readout model       |
 | **39a** | [`39a_ghz_z_basis.py`](./39a_ghz_z_basis.py)                                                   |       ✓       |        ✓        | Benchmark (N-qubit) |
 | **39b** | [`39b_ghz_tomography.py`](./39b_ghz_tomography.py)                                             |       ✓       |        ✓        | Benchmark (N-qubit) |
