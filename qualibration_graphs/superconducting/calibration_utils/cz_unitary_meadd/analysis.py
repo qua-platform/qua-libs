@@ -66,7 +66,8 @@ class FitResults:
     """Fitted CZ angles (radians) and quality flags for one qubit pair.
 
     Attributes:
-        phi, theta, chi, gamma, zeta: Angles of the gate model, with standard errors in the *_err fields.
+        phi, theta, chi, gamma, zeta: Angles of the gate model as used (with the macro's virtual-Z corrections),
+            with standard errors in the *_err fields.
         chi_sign_margin: Confidence in the signs used for chi (0 to 1); below about 0.2, chi is unreliable.
         kept_fraction_min: Smallest odd-parity fraction in the theta circuits (low values mean leakage).
         max_unwrap_residual: Largest residual of the phase line fits.
@@ -230,8 +231,10 @@ def analyze_pair(rows: List[Dict[str, int]], P: np.ndarray, zeta_raw_offset: flo
         x, y, z_pole, kept = _odd_bloch_vector(P, lookup, exp, ncz_meadd)
         c = np.sum(n * (x + 1j * y))  # rotation direction from all depths
         equatorial = np.real((x + 1j * y) * np.exp(-1j * np.angle(c)))
-        alpha = np.arctan2(equatorial, z_pole)
+        # Unwrap so the fit still works once the rotation passes the opposite pole (4θn > π)
+        alpha = np.unwrap(np.arctan2(equatorial, z_pole))
         slope, slope_err, alpha_fit = _line_fit(n, alpha)
+        max_residual.append(np.max(np.abs(alpha - alpha_fit)))
         theta_proj[exp] = dict(
             mag=slope / 4, err=slope_err / 4, c=c, x=x, y=y, z=z_pole, alpha=alpha, alpha_fit=alpha_fit, kept=kept
         )
@@ -252,10 +255,13 @@ def analyze_pair(rows: List[Dict[str, int]], P: np.ndarray, zeta_raw_offset: flo
 
     # χ: the θ circuits run without virtual-Z corrections, so their rotation axis is tilted by -ζ_bare.
     # Undo the tilt, then compare with +Y_odd (X⊗X) and +X_odd (Y⊗X) to get the signs of θcosχ and θsinχ.
+    # This gives χ of the gate without corrections, in the same π gauge as γ and ζ (ζ_bare carries it).
     zeta_bare = zeta + zeta_raw_offset
     axis_xx = theta_proj[EXP_THETA_XX]["c"] * np.exp(1j * zeta_bare) * (-1j)
     axis_yx = theta_proj[EXP_THETA_YX]["c"] * np.exp(1j * zeta_bare)
-    chi = np.arctan2(np.sign(axis_yx.real) * b, np.sign(axis_xx.real) * a)
+    chi_bare = np.arctan2(np.sign(axis_yx.real) * b, np.sign(axis_xx.real) * a)
+    # χ of the gate as used (with corrections), like γ and ζ, wrapped to [-π, π)
+    chi = 2 * np.pi * wrap_phase((chi_bare + zeta_raw_offset) / (2 * np.pi))
     chi_sign_margin = min(abs(np.cos(np.angle(axis_xx))), abs(np.cos(np.angle(axis_yx))))
 
     values = dict(
