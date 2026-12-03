@@ -61,6 +61,10 @@ Figures (``node.results["figures"]``):
 State update:
     - Update the qubit Larmor frequency from the fitted primary peak.
     - When two peaks are resolved, also update the preferred-readout qubit frequency.
+    - The spectroscopy pulse settings (``operation_amplitude_factor``,
+      ``operation_len_in_ns``) are applied temporarily for the sweep and reverted
+      afterwards; they are never written to the state. To keep them, update the
+      qubit's ``x`` macro manually.
 """
 
 # Be sure to include [Parameters, Quam] so the node has proper type hinting
@@ -321,11 +325,6 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
             try:
                 q.larmor_frequency = opt_frequency
                 q.x.update(frequency=opt_frequency)
-
-                q.x.update(
-                    amplitude_scale=node.parameters.operation_amplitude_factor,
-                    duration=node.parameters.operation_len_in_ns,
-                )
             except ValueError as exc:
                 node.log(f"{q.name}: skipping state update - {exc}")
                 node.outcomes[q.name] = "failed"
