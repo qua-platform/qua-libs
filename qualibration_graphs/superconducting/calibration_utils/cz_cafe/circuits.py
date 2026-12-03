@@ -21,6 +21,11 @@ its own complex conjugate, so P(|00>) is unchanged if the hardware realises Rz(-
 for ``frame_rotation(θ)``, or Ry(-π/2) for ``y90``. The protocol is therefore
 insensitive to these two sign conventions.
 
+This holds only for a real reference gate, such as the ideal CZ. Flipping the Rz
+convention conjugates the compiled layers, which amounts to undoing with the complex
+conjugate of the reference. A characterized ``fsim_unitary`` reference is complex, so
+its angles must be given in the hardware's Rz convention.
+
 Qubit ordering: index 0 is ``qubit_control`` and index 1 is ``qubit_target``, with
 ``|q0 q1>`` ordered as ``kron(q0, q1)``.
 """

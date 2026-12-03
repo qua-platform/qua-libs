@@ -41,7 +41,7 @@ For each of the 16 states of a two-qubit SIC (a 2-design) and each repetition co
 3. Undo the state the reference cycle would have produced, again with one CZ, and measure
    P(|00>).
 Single-qubit rotations use only y90 pulses and virtual Z, which makes P(|00>) independent of
-the sign conventions of both.
+the sign conventions of both when the reference is the ideal CZ.
 
 Analysis
 --------
