@@ -9,14 +9,14 @@ from calibration_utils.common_utils.iq_utils import IQSweepParameters
 class NodeSpecificParameters(RunnableParameters):
     num_shots: int = 100
     """Number of shots to acquire per readout-length point. Default is 100."""
-    readout_length_min: int = 100
-    """Minimum readout pulse length (nanoseconds). Default is 100."""
     readout_length_max: Optional[int] = None
     """If set, upper bound (ns) for the sweep; the compiled pulse is shortened to the largest
     value ``N * 4 * segment_length`` not exceeding this (QM integration-weight constraint).
     If None, the first pair's current ``readout`` operation length from QUAM is used."""
     readout_length_points: int = 100
-    """Target number of sweep steps; actual count follows the same arange rule as charge-state readout time (step in ns, multiples of 4). Default is 21."""
+    """Target number of sweep points. The sweep starts at one chunk
+    (``readout_length_max / readout_length_points``, rounded down to a multiple of 4 ns) and steps
+    by one chunk up to the full pulse length. Default is 100."""
     ramp_duration: int = 40
     """Ramp duration to ramp to the measurement point."""
     buffer_duration: int = 16

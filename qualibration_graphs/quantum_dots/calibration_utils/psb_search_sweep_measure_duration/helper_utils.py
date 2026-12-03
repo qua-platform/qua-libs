@@ -145,41 +145,27 @@ def modify_and_track_readout_pulse(
         tracked_list.append(resonator)
 
 
-def build_psb_readout_sweep(readout_length_min: int, readout_length_max: int, readout_length_points: int) -> dict:
-    """Build sweep grid consistent with 05c charge-state readout time (arange + chunk step).
+def build_psb_readout_sweep(readout_length_max: int, readout_length_points: int) -> dict:
+    """Build the readout-length sweep for ``measure_accumulated`` (one point per accumulated chunk).
 
     QM requires the readout pulse length to equal an integer number of accumulated segments:
     ``pulse_length == num_segments * 4 * segment_length`` (see ``measure_accumulated``).
-    ``readout_length_max`` is therefore rounded **down** to the nearest valid pulse length.
+    The chunk is ``readout_length_max / readout_length_points`` rounded down to a multiple
+    of 4 ns (at least 4 ns), and ``readout_length_max`` is rounded **down** to a whole number
+    of chunks. The sweep is ``chunk, 2*chunk, ..., pulse_length``.
 
     Returns keys: ``array_size``, ``step_ns``, ``samples_per_chunk``, ``sweep_coord``,
     ``pulse_length`` (effective ns), ``segment_length`` (QUA ``segment_length`` arg),
     ``num_segments``.
     """
-    r_min = max(4, int(readout_length_min) // 4 * 4)
-    r_max = max(r_min + 4, int(readout_length_max) // 4 * 4)
+    r_max = max(4, int(readout_length_max) // 4 * 4)
     n_pts = max(1, int(readout_length_points))
-    if n_pts < 2:
-        step_ns = max(4, r_max - r_min)
-    else:
-        step_ns = max(4, ((r_max - r_min) // (n_pts - 1)) // 4 * 4)
-    segment_length = max(1, step_ns // 4)
-    chunk_ns = 4 * segment_length
-    num_segments = r_max // chunk_ns
-    if num_segments < 1:
-        num_segments = 1
+    chunk_ns = max(4, (r_max // n_pts) // 4 * 4)
+    segment_length = chunk_ns // 4
+    num_segments = max(1, r_max // chunk_ns)
     pulse_length = num_segments * chunk_ns
-    if pulse_length < r_min:
-        num_segments = int(np.ceil(r_min / chunk_ns))
-        pulse_length = num_segments * chunk_ns
-
-    integrations_times = np.arange(r_min, pulse_length, step_ns, dtype=int)
-    if len(integrations_times) == 0:
-        integrations_times = np.array([min(r_min, pulse_length)], dtype=int)
-    array_size = len(integrations_times)
-    if array_size > num_segments:
-        array_size = num_segments
-        integrations_times = integrations_times[:array_size]
+    array_size = num_segments
+    step_ns = chunk_ns
     sweep_coord = np.arange(1, array_size + 1, dtype=int) * chunk_ns
     return {
         "array_size": array_size,
