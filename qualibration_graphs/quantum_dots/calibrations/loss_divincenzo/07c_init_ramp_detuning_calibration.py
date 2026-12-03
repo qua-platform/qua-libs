@@ -89,14 +89,11 @@ node = QualibrationNode[Parameters, Quam](
 def custom_param(node: QualibrationNode[Parameters, Quam]):
     """Allow the user to locally set the node parameters for debugging purposes, or execution in the Python IDE."""
     # You can get type hinting in your IDE by typing node.parameters.
-    node.parameters.qubit_pairs = ["q1_q2"]
-    node.parameters.simulate = True
-    node.parameters.simulation_duration_ns = 50000
     pass
 
 
 # Instantiate the QUAM class from the state file
-node.machine = Quam.load("/Users/kalidu_laptop/merge_libs/quam_state")
+node.machine = Quam.load()
 
 
 # %% {Create_QUA_program}
