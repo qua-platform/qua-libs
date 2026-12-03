@@ -6,8 +6,10 @@ import xarray as xr
 
 from qualibrate.core import QualibrationNode
 
-
-_ELONGATION_THRESHOLD = 1  # aspect ratio above which a double Gaussian is fitted to (0,2)
+# Aspect ratio of the (0,2) blob above which a double Gaussian is fitted. The sample aspect ratio is always >= 1,
+# and stays below ~1.2 (95th percentile at 200 shots) for a round blob, while T1 relaxation toward (1,1) elongates it
+# well beyond that. With a threshold of 1 the double Gaussian always ran and split round blobs, overestimating the SNR.
+_ELONGATION_THRESHOLD = 1.2
 
 
 @dataclass
