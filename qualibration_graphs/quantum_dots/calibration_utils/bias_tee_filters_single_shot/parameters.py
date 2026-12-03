@@ -8,8 +8,9 @@ from typing import List, Optional
 class NodeSpecificParameters(RunnableParameters):
     num_shots: int = 100
     """Number of averages to perform. Default is 100."""
-    elements: List[str] = None
-    """The element which the fast line is connected to. Can be a QuantumDot, BarrierGate or SensorDot."""
+    elements: Optional[List[str]] = None
+    """The elements which the fast line is connected to. Can be QuantumDots, BarrierGates or SensorDots.
+    If None, all quantum dots are used."""
     sensor_names: Optional[List[str]] = None
     """The list of sensor dot names to be included in the measurement."""
     step_amplitude: float = 0.1
