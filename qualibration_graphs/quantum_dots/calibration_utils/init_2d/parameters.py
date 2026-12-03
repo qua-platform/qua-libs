@@ -15,6 +15,9 @@ class NodeSpecificParameters(RunnableParameters):
     """Maximum ramp duration in ns (must be multiple of 4)."""
     ramp_duration_step: int = 40
     """Ramp duration step in ns (must be multiple of 4)."""
+    init_macro_ramp_duration_name: str = "ramp_duration"
+    """Name of the initialize macro attribute holding the ramp duration. It is swept and updated by
+    this node. Change it to the matching field name when using a custom initialize macro."""
     wait_duration_min: int = 16
     """Minimum wait duration between init and measure in ns (must be multiple of 4)."""
     wait_duration_max: int = 2000

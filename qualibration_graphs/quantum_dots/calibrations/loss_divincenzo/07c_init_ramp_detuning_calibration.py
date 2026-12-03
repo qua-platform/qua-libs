@@ -22,7 +22,7 @@ from calibration_utils.init_ramp_detuning import (
     process_raw_dataset,
     generate_simulated_dataset,
 )
-from calibration_utils.init_ramp_rate.helper_utils import validate_and_build_ramp_sweep
+from calibration_utils.init_ramp_rate.helper_utils import check_macro_attr, validate_and_build_ramp_sweep
 
 from qualibration_libs.runtime import simulate_and_plot
 from qualibration_libs.data import XarrayDataFetcher
@@ -65,7 +65,15 @@ Figures (``node.results["figures"]``):
     - ``"summary_2d"``: 6-panel summary (state, I, Q heatmaps and their FFTs along detuning axis).
 
 State update:
-    - The initialize macro ``ramp_duration`` and ``point`` on each qubit pair.
+    - The initialize macro attribute named by ``init_macro_ramp_duration_name`` (default ``ramp_duration``)
+      on each qubit pair.
+    - The detuning of the voltage point named by the macro attribute ``init_macro_point_name``
+      (default ``point``).
+
+Set these parameters to the matching field names when using a custom initialize macro. The macro's
+``apply()`` must use the point override passed under ``init_macro_point_name``; the built-in
+``InitializeStateMacro`` does not, so use a custom macro such as ``BalancedRoundTripInitializeMacro``
+(``init_macro_point_name="initialize_macro_point_name"``) for this node.
 """
 
 node = QualibrationNode[Parameters, Quam](
@@ -81,11 +89,14 @@ node = QualibrationNode[Parameters, Quam](
 def custom_param(node: QualibrationNode[Parameters, Quam]):
     """Allow the user to locally set the node parameters for debugging purposes, or execution in the Python IDE."""
     # You can get type hinting in your IDE by typing node.parameters.
+    node.parameters.qubit_pairs = ["q1_q2"]
+    node.parameters.simulate = True
+    node.parameters.simulation_duration_ns = 50000
     pass
 
 
 # Instantiate the QUAM class from the state file
-node.machine = Quam.load()
+node.machine = Quam.load("/Users/kalidu_laptop/merge_libs/quam_state")
 
 
 # %% {Create_QUA_program}
@@ -97,8 +108,15 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     node.namespace["qubit_pairs"] = qubit_pairs = get_qubit_pairs(node)
     num_qubit_pairs = len(qubit_pairs)
 
-    # Sweep axis 1: ramp duration (ns)
+    # Sweep axis 1: ramp duration (ns). Macro durations are in clock cycles.
     ramp_duration_array = validate_and_build_ramp_sweep(node)
+    ramp_cc_array = ramp_duration_array // 4
+
+    ramp_attr = node.parameters.init_macro_ramp_duration_name
+    point_attr = node.parameters.init_macro_point_name
+    for qp in qubit_pairs:
+        check_macro_attr(qp.quantum_dot_pair.macros["initialize"], ramp_attr)
+        check_macro_attr(qp.quantum_dot_pair.macros["initialize"], point_attr)
 
     # Sweep axis 2: detuning voltage applied at the initialize point
     detuning_min = float(node.parameters.detuning_min)
@@ -146,11 +164,11 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                 save(n, n_st)  # tell the PC which shot we are on
 
                 # ── INNER LOOPS: sweep ramp duration and detuning ────────
-                with for_(*from_array(ramp_dur, ramp_duration_array)):
+                with for_(*from_array(ramp_dur, ramp_cc_array)):
                     with for_(*from_array(det, detuning_array)):
 
                         # Initialize with the requested ramp duration at a particular detuning point
-                        dot_pair.initialize(ramp_duration=ramp_dur, point={dot_pair.name: det})
+                        dot_pair.initialize(**{ramp_attr: ramp_dur, point_attr: {dot_pair.name: det}})
                         align()
 
                         # Thresholded PSB readout → averaged state probability
@@ -281,7 +299,9 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
 # %% {Update_state}
 @node.run_action(skip_if=node.parameters.simulate or node.parameters.use_simulated_data)
 def update_state(node: QualibrationNode[Parameters, Quam]):
-    """Update the initialize macro ramp_duration and initialize-point detuning on each qubit pair."""
+    """Update the initialize macro ramp duration and initialize-point detuning on each qubit pair."""
+    ramp_attr = node.parameters.init_macro_ramp_duration_name
+    point_attr = node.parameters.init_macro_point_name
     with node.record_state_updates():
         for qp in node.namespace["qubit_pairs"]:
             if node.outcomes.get(qp.name) != "successful":
@@ -291,15 +311,15 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
             optimal_ramp = node.results["fit_results"][qp.name]["optimal_ramp_duration"]
             optimal_detuning = node.results["fit_results"][qp.name]["optimal_detuning"]
 
-            point_name = dot_pair._create_point_name("initialize")
+            init_macro = dot_pair.macros["initialize"]
+            check_macro_attr(init_macro, ramp_attr)
+            check_macro_attr(init_macro, point_attr)
+
+            point_name = dot_pair._create_point_name(getattr(init_macro, point_attr))
             point = dot_pair.voltage_sequence.gate_set.get_macros()[point_name]
             point.voltages[dot_pair.name] = float(optimal_detuning)
 
-            init_macro = dot_pair.macros.get("initialize")
-            if init_macro is not None and hasattr(init_macro, "update"):
-                init_macro.update(ramp_duration=optimal_ramp)
-            else:
-                node.log(f"  {qp.name}: no updatable initialize macro found on " f"{dot_pair.name}")
+            init_macro.update(**{ramp_attr: int(optimal_ramp) // 4})
 
 
 # %% {Save_results}

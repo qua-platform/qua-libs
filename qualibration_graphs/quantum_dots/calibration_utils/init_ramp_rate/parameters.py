@@ -15,6 +15,9 @@ class NodeSpecificParameters(RunnableParameters):
     """Maximum ramp duration in ns (must be multiple of 4). Default is 2000."""
     ramp_duration_step: int = 4
     """Ramp duration step in ns (must be multiple of 4). Default is 4."""
+    init_macro_ramp_duration_name: str = "ramp_duration"
+    """Name of the initialize macro attribute holding the ramp duration. It is swept and updated by
+    this node. Change it to the matching field name when using a custom initialize macro."""
     find_minimum: bool = True
     """If True, find the ramp duration yielding the minimum average state
     (purest ground-state preparation). If False, find the maximum. Default is True."""

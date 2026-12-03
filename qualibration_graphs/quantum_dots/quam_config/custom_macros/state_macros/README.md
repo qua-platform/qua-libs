@@ -22,17 +22,21 @@ Each macro in this folder should usually have:
 3. an `apply(...)` method containing the QUA logic
 4. an `inferred_duration` property describing the macro duration, when known
 
+As in `quam-builder`, duration fields are in clock cycles (1 cycle = 4 ns).
+Convert them with `clock_cycles_to_ns` (from `quam_builder.tools.qua_tools`)
+before passing them to `VoltageSequence` commands, which take nanoseconds.
+
 Example:
 
 ```python
 @quam_dataclass
 class MyInitializeMacro(CustomStateMacro):
-    ramp_duration: int = 200
-    hold_duration: int = 400
+    ramp_duration: int = 50  # clock cycles
+    hold_duration: int = 100  # clock cycles
 
     @property
     def inferred_duration(self) -> float | None:
-        return (self.ramp_duration + self.hold_duration) * 1e-9
+        return (self.ramp_duration + self.hold_duration) * 4e-9
 
     def apply(self, **kwargs):
         params = self.resolve_params(**kwargs)
@@ -114,12 +118,12 @@ Example:
 ```python
 @quam_dataclass
 class MyInitializeMacro(CustomStateMacro):
-    ramp_duration: int = 200
-    hold_duration: int = 400
+    ramp_duration: int = 50  # clock cycles
+    hold_duration: int = 100  # clock cycles
 
     @property
     def inferred_duration(self) -> float | None:
-        return (self.ramp_duration + self.hold_duration) * 1e-9
+        return (self.ramp_duration + self.hold_duration) * 4e-9
 
     def apply(self, **kwargs):
         params = self.resolve_params(**kwargs)
@@ -146,12 +150,12 @@ The same behavior can be written out directly:
 ```python
 @quam_dataclass
 class MyInitializeMacro(CustomStateMacro):
-    ramp_duration: int = 200
-    hold_duration: int = 400
+    ramp_duration: int = 50  # clock cycles
+    hold_duration: int = 100  # clock cycles
 
     @property
     def inferred_duration(self) -> float | None:
-        return (self.ramp_duration + self.hold_duration) * 1e-9
+        return (self.ramp_duration + self.hold_duration) * 4e-9
 
     def apply(
         self,

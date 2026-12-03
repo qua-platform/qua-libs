@@ -15,6 +15,7 @@ Use the same pattern as in ``initialize_macros.py``:
    takes to run. Return the duration in seconds. This is especially useful
    when another macro builds on the measure macro and needs a timing estimate.
    If the duration cannot be known ahead of time, returning ``None`` is fine.
+5. Keep duration fields in clock cycles (1 cycle = 4 ns), as in ``quam-builder``.
 
 This file currently contains a minimal placeholder measure macro. Replace
 or extend it when your lab needs custom readout behaviour beyond the
@@ -37,8 +38,8 @@ __all__ = [
 class MeasureMacro(CustomStateMacro):
     """Minimal example measure macro."""
 
-    measure_macro_point_duration: int = 1000
-    """Example hold duration for a custom measure point."""
+    measure_macro_point_duration: int = 250
+    """Example hold duration for a custom measure point, in clock cycles."""
 
     @property
     def inferred_duration(self) -> float | None:

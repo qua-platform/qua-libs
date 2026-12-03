@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import dataclasses
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -11,7 +12,15 @@ if TYPE_CHECKING:
 __all__ = [
     "build_ramp_duration_sweep",
     "validate_and_build_ramp_sweep",
+    "check_macro_attr",
 ]
+
+
+def check_macro_attr(macro: Any, attr: str) -> None:
+    """Raise if ``attr`` is not a field of ``macro``."""
+    fields = {f.name for f in dataclasses.fields(macro)}
+    if attr not in fields:
+        raise ValueError(f"{type(macro).__name__} has no attribute {attr!r}. Available attributes: {sorted(fields)}")
 
 
 def build_ramp_duration_sweep(

@@ -303,8 +303,9 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                 continue
 
             fit_result = node.results["fit_results"][qubit.name]
+            # Macro durations are in clock cycles
             qubit.macros[node.parameters.operation].update(
-                duration=fit_result["optimal_duration"],
+                duration=int(round(fit_result["optimal_duration"] / 4)),
             )
             # Shift Larmor by the offset between fitted resonance and the current XY IF.
             qubit.larmor_frequency += fit_result["optimal_frequency"] - qubit.xy.intermediate_frequency

@@ -364,7 +364,7 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
             measure_macro = dot_pair.macros.get("measure")
             if measure_macro is not None:
                 try:
-                    measure_macro.update(ramp_duration=optimal_ns)
+                    measure_macro.update(ramp_duration=optimal_ns // 4)  # Macro durations are in clock cycles
                 except TypeError:
                     node.log(
                         f"Skipping measure macro ramp_duration update for {dot_pair.id!r}: "

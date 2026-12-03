@@ -335,7 +335,7 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
             if measure_macro is not None:
                 optimal_ns = int(round(float(fit_result["optimal_buffer_duration"])))
                 try:
-                    measure_macro.update(buffer_duration=optimal_ns)
+                    measure_macro.update(buffer_duration=optimal_ns // 4)  # Macro durations are in clock cycles
                 except TypeError:
                     node.log(
                         f"Skipping measure macro buffer_duration update for {dot_pair.id!r}: "

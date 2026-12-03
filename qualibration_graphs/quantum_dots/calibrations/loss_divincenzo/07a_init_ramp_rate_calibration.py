@@ -20,7 +20,7 @@ from calibration_utils.init_ramp_rate import (
     process_raw_dataset,
     generate_simulated_dataset,
 )
-from calibration_utils.init_ramp_rate.helper_utils import validate_and_build_ramp_sweep
+from calibration_utils.init_ramp_rate.helper_utils import check_macro_attr, validate_and_build_ramp_sweep
 
 from qualibration_libs.runtime import simulate_and_plot
 from qualibration_libs.data import XarrayDataFetcher
@@ -64,7 +64,9 @@ Figures (``node.results["figures"]``):
     - ``"iq_vs_ramp_duration"``: average I and Q vs ramp duration.
 
 State update:
-    - The initialize macro ``ramp_duration`` on each qubit pair.
+    - The initialize macro attribute named by ``init_macro_ramp_duration_name`` (default ``ramp_duration``)
+      on each qubit pair. Set this parameter to the matching field name when using a
+      custom initialize macro.
 """
 
 node = QualibrationNode[Parameters, Quam](
@@ -101,8 +103,13 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     # Number of shots per ramp-duration point
     n_avg = node.parameters.num_shots
 
-    # Build the ramp-duration sweep (in ns)
+    # Build the ramp-duration sweep (in ns). Macro durations are in clock cycles.
     ramp_duration_array = validate_and_build_ramp_sweep(node)
+    ramp_cc_array = ramp_duration_array // 4
+
+    ramp_attr = node.parameters.init_macro_ramp_duration_name
+    for qp in qubit_pairs:
+        check_macro_attr(qp.quantum_dot_pair.macros["initialize"], ramp_attr)
 
     # Metadata for data fetching: labels the saved arrays when results come back from the OPX
     node.namespace["sweep_axes"] = {
@@ -137,9 +144,9 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                 save(n, n_st)  # tell the PC which shot we are on
 
                 # ── INNER LOOP: sweep ramp duration ──────────────────────
-                with for_(*from_array(ramp_dur, ramp_duration_array)):
+                with for_(*from_array(ramp_dur, ramp_cc_array)):
                     # Initialize with the requested ramp duration
-                    dot_pair.initialize(ramp_duration=ramp_dur)
+                    dot_pair.initialize(**{ramp_attr: ramp_dur})
                     align()
 
                     # Thresholded PSB readout → averaged state probability
@@ -270,21 +277,18 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
 # %% {Update_state}
 @node.run_action(skip_if=node.parameters.simulate or node.parameters.use_simulated_data)
 def update_state(node: QualibrationNode[Parameters, Quam]):
-    """Update the initialize macro ramp_duration on each qubit pair."""
+    """Update the initialize macro ramp duration on each qubit pair."""
+    ramp_attr = node.parameters.init_macro_ramp_duration_name
     with node.record_state_updates():
         for qp in node.namespace["qubit_pairs"]:
             if node.outcomes.get(qp.name) != "successful":
                 continue
 
-            dot_pair = qp.quantum_dot_pair
             optimal_ramp = node.results["fit_results"][qp.name]["optimal_ramp_duration"]
 
-            # Update the initialize macro if it supports state updates
-            init_macro = dot_pair.macros.get("initialize")
-            if init_macro is not None and hasattr(init_macro, "update"):
-                init_macro.update(ramp_duration=optimal_ramp)
-            else:
-                node.log(f"  {qp.name}: no updatable initialize macro found on " f"{dot_pair.name}")
+            init_macro = qp.quantum_dot_pair.macros["initialize"]
+            check_macro_attr(init_macro, ramp_attr)
+            init_macro.update(**{ramp_attr: int(optimal_ramp) // 4})
 
 
 # %% {Save_results}
