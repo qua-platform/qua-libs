@@ -25,6 +25,7 @@ from calibration_utils.psb_search_sweep_ramp_rate import (
     validate_and_build_ramp_sweep,
     extract_vgs_id,
 )
+from calibration_utils.common_utils.macro_updates import revert_all_tracked_changes
 from qualibration_libs.runtime import simulate_and_plot
 from qualibration_libs.data import XarrayDataFetcher
 from qualibration_libs.parameters.experiment import get_qubit_pairs
@@ -66,8 +67,8 @@ Figures:
 - Rotated IQ density at the optimal ramp duration with the chosen threshold
 
 State update:
-Reverts temporary detuning override, then (if the fit succeeded) persists the optimal ramp
-duration on the pair ``measure`` macro when supported, and updates integration-weights angle
+The temporary detuning override is reverted beforehand (also when simulating), then (if the
+fit succeeded) the node persists the optimal ramp duration on the pair ``measure`` macro when supported, and updates integration-weights angle
 and discrimination threshold on the sensor dot (readout pulse length is not changed).
 """
 
@@ -89,24 +90,15 @@ def custom_param(node: QualibrationNode[Parameters, Quam]):
 node.machine = Quam.load()
 
 
-# %% {Create_QUA_program}
+# %% {Apply_tracked_changes}
 @node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
-def create_qua_program(node: QualibrationNode[Parameters, Quam]):
-    """Build the sweep axes and the QUA pulse sequence."""
-
-    # ── Experiment parameters (Python side) ──────────────────────────────
-
+def apply_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Apply temporary state overrides for this run (reverted in ``revert_tracked_changes``)."""
     # Select which qubit-pairs participate in this calibration, and save the information in the namespace
     node.namespace["qubit_pairs"] = qubit_pairs = get_qubit_pairs(node)
     node.namespace["dot_pairs"] = [qp.quantum_dot_pair for qp in qubit_pairs]
 
-    # Ensure that the machine is set up to track the integrated voltage
-    node.machine.reset_voltage_sequence(extract_vgs_id(qubit_pairs), track_integrated_voltage=True)
-
-    # Number of shots per sweep point
-    n_avg = node.parameters.num_shots
-
-    # Temporary detuning override tracking (reverted in update_state)
+    # Temporary detuning override tracking (reverted in revert_tracked_changes)
     node.namespace["tracked_original_detunings"] = {}
     for qubit_pair in qubit_pairs:
         modify_and_track_point(
@@ -114,6 +106,23 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
             node.parameters.detuning,
             node.namespace["tracked_original_detunings"],
         )
+
+
+# %% {Create_QUA_program}
+@node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
+def create_qua_program(node: QualibrationNode[Parameters, Quam]):
+    """Build the sweep axes and the QUA pulse sequence."""
+
+    # ── Experiment parameters (Python side) ──────────────────────────────
+
+    # Qubit-pairs participating in this calibration (selected in apply_tracked_changes)
+    qubit_pairs = node.namespace["qubit_pairs"]
+
+    # Ensure that the machine is set up to track the integrated voltage
+    node.machine.reset_voltage_sequence(extract_vgs_id(qubit_pairs), track_integrated_voltage=True)
+
+    # Number of shots per sweep point
+    n_avg = node.parameters.num_shots
 
     # Build the ramp-duration sweep
     ramp_duration_array = validate_and_build_ramp_sweep(node)
@@ -312,18 +321,29 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
         plt.show()
 
 
+# %% {Revert_tracked_changes}
+@node.run_action()
+def revert_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Revert all temporary state overrides (runs also when simulating)."""
+    revert_all_tracked_changes(node)
+
+    # Restore the original measure-point detunings
+    original_detunings = node.namespace.get("tracked_original_detunings")
+    if original_detunings and "qubit_pairs" in node.namespace:
+        for qubit_pair in node.namespace["qubit_pairs"]:
+            dot_pair = qubit_pair.quantum_dot_pair
+            if dot_pair.name in original_detunings:
+                dot_pair_gate_set = dot_pair.voltage_sequence.gate_set
+                point_name = dot_pair._create_point_name("measure")
+                point = dot_pair_gate_set.get_macros()[point_name]
+                point.voltages[dot_pair.name] = original_detunings[dot_pair.name]
+    node.namespace.pop("tracked_original_detunings", None)
+
+
 # %% {Update_state}
 @node.run_action(skip_if=node.parameters.simulate or node.parameters.use_simulated_data)
 def update_state(node: QualibrationNode[Parameters, Quam]):
     """Update the relevant parameters if the sensor data analysis was successful."""
-    for qubit_pair in node.namespace["qubit_pairs"]:
-        dot_pair = qubit_pair.quantum_dot_pair
-        if dot_pair.name in node.namespace.get("tracked_original_detunings", {}):
-            dot_pair_gate_set = dot_pair.voltage_sequence.gate_set
-            point_name = dot_pair._create_point_name("measure")
-            point = dot_pair_gate_set.get_macros()[point_name]
-            point.voltages[dot_pair.name] = node.namespace["tracked_original_detunings"][dot_pair.name]
-
     fit_results = node.results.get("fit_results")
     if not fit_results:
         return

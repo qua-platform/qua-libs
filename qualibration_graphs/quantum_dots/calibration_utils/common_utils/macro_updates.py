@@ -11,6 +11,7 @@ from quam_builder.architecture.quantum_dots.operations.default_macros.single_qub
 __all__ = [
     "change_macro_tracked",
     "revert_tracked_macros",
+    "revert_all_tracked_changes",
 ]
 
 DEFAULT_TRACKED_STATE_MACROS = ("initialize", "measure")
@@ -67,3 +68,15 @@ def change_macro_tracked(
 def revert_tracked_macros(node: QualibrationNode) -> None:
     for tracked_macro in node.namespace.pop("tracked_pair_macros", []):
         tracked_macro.revert_changes()
+
+
+def revert_all_tracked_changes(node: QualibrationNode) -> None:
+    """Revert every ``tracked_updates`` object stored in ``node.namespace``.
+
+    Reverts and removes all list entries whose key starts with ``tracked_``
+    (e.g. ``tracked_pair_macros``, ``tracked_resonators``, ``tracked_qubits``).
+    Safe to call more than once and when nothing was tracked.
+    """
+    for key in [k for k, v in node.namespace.items() if k.startswith("tracked_") and isinstance(v, list)]:
+        for tracked in node.namespace.pop(key):
+            tracked.revert_changes()

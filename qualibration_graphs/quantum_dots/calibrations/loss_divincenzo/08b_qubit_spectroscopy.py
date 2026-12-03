@@ -24,7 +24,7 @@ from calibration_utils.qubit_spectroscopy import (
 from qualibration_libs.runtime import simulate_and_plot
 from qualibration_libs.data import XarrayDataFetcher
 from qualibration_libs.parameters.experiment import get_qubits
-from calibration_utils.common_utils.macro_updates import change_macro_tracked, revert_tracked_macros
+from calibration_utils.common_utils.macro_updates import change_macro_tracked, revert_all_tracked_changes
 from qualibration_libs.core import tracked_updates
 
 # %% {Node initialization}
@@ -88,27 +88,14 @@ def custom_param(node: QualibrationNode[Parameters, Quam]):
 node.machine = Quam.load()
 
 
-# %% {Create_QUA_program}
+# %% {Apply_tracked_changes}
 @node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
-def create_qua_program(node: QualibrationNode[Parameters, Quam]):
-    """Build the 1D frequency-detuning sweep and the QUA pulse sequence."""
-
-    u = unit(coerce_to_integer=True)
-
-    # ── Experiment parameters (Python side) ──────────────────────────────
-
+def apply_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Apply temporary state overrides for this run (reverted in ``revert_tracked_changes``)."""
     # Get the active qubits from the node and organize them by batches
     node.namespace["qubits"] = qubits = get_qubits(node)
-    num_qubits = len(qubits)
 
     change_macro_tracked(node, qubits)  # Applies any node parameter updates to custom macros
-
-    n_avg = node.parameters.num_shots  # repetitions averaged at each detuning point
-
-    # Build the detuning sweep
-    span = node.parameters.frequency_span_in_mhz * u.MHz
-    step = node.parameters.frequency_step_in_mhz * u.MHz
-    dfs = np.arange(-span // 2, +span // 2, step)
 
     # Temporary drive settings applied before calling ``qubit.x180()``.
     operation_len = node.parameters.operation_len_in_ns
@@ -125,6 +112,27 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                 duration=operation_len,
             )
             node.namespace["tracked_qubits"].append(q)
+
+
+# %% {Create_QUA_program}
+@node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
+def create_qua_program(node: QualibrationNode[Parameters, Quam]):
+    """Build the 1D frequency-detuning sweep and the QUA pulse sequence."""
+
+    u = unit(coerce_to_integer=True)
+
+    # ── Experiment parameters (Python side) ──────────────────────────────
+
+    # Active qubits (selected in apply_tracked_changes)
+    qubits = node.namespace["qubits"]
+    num_qubits = len(qubits)
+
+    n_avg = node.parameters.num_shots  # repetitions averaged at each detuning point
+
+    # Build the detuning sweep
+    span = node.parameters.frequency_span_in_mhz * u.MHz
+    step = node.parameters.frequency_step_in_mhz * u.MHz
+    dfs = np.arange(-span // 2, +span // 2, step)
 
     # Register the sweep axes to be added to the dataset when fetching data
     node.namespace["sweep_axes"] = {
@@ -302,6 +310,13 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
         plt.show()
 
 
+# %% {Revert_tracked_changes}
+@node.run_action()
+def revert_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Revert all temporary state overrides (runs also when simulating)."""
+    revert_all_tracked_changes(node)
+
+
 # %% {Update_state}
 @node.run_action(skip_if=node.parameters.simulate or node.parameters.use_simulated_data)
 def update_state(node: QualibrationNode[Parameters, Quam]):
@@ -310,11 +325,6 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
     When two peaks are found, the closest to centre updates the qubit under
     study and the second peak updates the preferred-readout qubit.
     """
-    revert_tracked_macros(node)
-    # Revert the qubit's pulse changes first
-    for q in node.namespace.get("tracked_qubits", []):
-        q.revert_changes()
-
     # Update the state
     with node.record_state_updates():
         for q in node.namespace["qubits"]:

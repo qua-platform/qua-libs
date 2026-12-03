@@ -21,6 +21,7 @@ from calibration_utils.time_of_flight import (
     plot_all,
     generate_simulated_dataset,
 )
+from calibration_utils.common_utils.macro_updates import revert_all_tracked_changes
 from qualibration_libs.core import tracked_updates
 from qualibration_libs.data import XarrayDataFetcher
 from qualibration_libs.runtime import simulate_and_plot
@@ -83,18 +84,12 @@ def custom_param(node: QualibrationNode[Parameters, Quam]):
 node.machine = Quam.load()
 
 
-# %% {Create_QUA_program}
+# %% {Apply_tracked_changes}
 @node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
-def create_qua_program(node: QualibrationNode[Parameters, Quam]):
-    """Build the ADC time-trace acquisition and the QUA pulse sequence."""
-
-    # ── Experiment parameters (Python side) ──────────────────────────────
-
+def apply_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Apply temporary state overrides for this run (reverted in ``revert_tracked_changes``)."""
     # Extract the sensors to be used in this measurement
     node.namespace["sensors"] = sensors = get_sensors(node)
-
-    # Number of shots per sweep point
-    n_avg = node.parameters.num_shots
 
     # Make some tracked changes - time of flight, readout amplitude, and readout length
     # Tracked changes store the original value, and can be reverted later
@@ -113,6 +108,20 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
 
             # Populate the list of tracked resonators
             node.namespace["tracked_resonators"].append(resonator)
+
+
+# %% {Create_QUA_program}
+@node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
+def create_qua_program(node: QualibrationNode[Parameters, Quam]):
+    """Build the ADC time-trace acquisition and the QUA pulse sequence."""
+
+    # ── Experiment parameters (Python side) ──────────────────────────────
+
+    # Sensors to be used in this measurement (selected in apply_tracked_changes)
+    sensors = node.namespace["sensors"]
+
+    # Number of shots per sweep point
+    n_avg = node.parameters.num_shots
 
     # Since we are measuring an ADC stream, we populate a list of which input (1 or 2) the sensor uses
     sensor_input = [s.readout_resonator.opx_input.port_id for s in sensors]
@@ -264,14 +273,17 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
         plt.show()
 
 
+# %% {Revert_tracked_changes}
+@node.run_action()
+def revert_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Revert all temporary state overrides (runs also when simulating)."""
+    revert_all_tracked_changes(node)
+
+
 # %% {Update_state}
 @node.run_action(skip_if=node.parameters.simulate or node.parameters.use_simulated_data)
 def update_state(node: QualibrationNode[Parameters, Quam]):
     """Update the relevant parameters if the sensor data analysis was successful."""
-
-    # Revert the change done at the beginning of the node
-    for tracked_resonator in node.namespace.get("tracked_resonators", []):
-        tracked_resonator.revert_changes()
 
     with node.record_state_updates():
         controllers_to_update = np.unique(node.results["ds_fit"].con.values).tolist()

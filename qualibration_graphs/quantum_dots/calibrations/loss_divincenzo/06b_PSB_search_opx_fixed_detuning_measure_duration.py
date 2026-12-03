@@ -27,6 +27,7 @@ from calibration_utils.psb_search_sweep_measure_duration import (
     find_max_readout_len,
     extract_vgs_id,
 )
+from calibration_utils.common_utils.macro_updates import revert_all_tracked_changes
 from qualibration_libs.runtime import simulate_and_plot
 from qualibration_libs.data import XarrayDataFetcher
 
@@ -67,9 +68,9 @@ Figures:
 - Rotated IQ density at the optimal readout length with the chosen threshold
 
 State update:
-Reverts temporary detuning/pulse-length overrides, then (if the fit succeeded) persists the
-optimal readout ``length``, integration-weights angle, and discrimination threshold on the
-pair's sensor dot (same pattern as 05c length + 06a readout calibration).
+Temporary detuning/pulse-length overrides are reverted beforehand (also when simulating),
+then (if the fit succeeded) the node persists the optimal readout ``length``,
+integration-weights angle, and discrimination threshold on the pair's sensor dot (same pattern as 05c length + 06a readout calibration).
 """
 
 
@@ -91,34 +92,21 @@ def custom_param(node: QualibrationNode[Parameters, Quam]):
 node.machine = Quam.load()
 
 
-# %% {Create_QUA_program}
+# %% {Apply_tracked_changes}
 @node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
-def create_qua_program(node: QualibrationNode[Parameters, Quam]):
-    """Build the sweep axes and the QUA pulse sequence."""
-
-    # ── Experiment parameters (Python side) ──────────────────────────────
-
+def apply_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Apply temporary state overrides for this run (reverted in ``revert_tracked_changes``)."""
     # Select which qubit-pairs participate in this calibration
     node.namespace["qubit_pairs"] = qubit_pairs = get_qubit_pairs(node)
-
-    # Number of shots per detuning point
-    n_avg = node.parameters.num_shots
 
     # Validate dot pairs and extract the max readout, in-case none is given
     readout_max = find_max_readout_len(node)
 
-    # Ensure that the machine is set up to track the integrated voltage
-    node.machine.reset_voltage_sequence(extract_vgs_id(qubit_pairs), track_integrated_voltage=True)
-
     # Build the sweep. This program uses measure_accumulated, so the sweep must be carefully constructed
     sweep = build_psb_readout_sweep(
-        node.parameters.readout_length_min,
         readout_max,
         node.parameters.readout_length_points,
     )
-
-    # The array size will be used in the stream processing
-    array_size = sweep["array_size"]
 
     # Save the sweep params in the namespace
     node.namespace["readout_sweep"] = sweep
@@ -127,7 +115,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     #      ReadoutResonatorSingle - returns a single IQ pair, since we have a single analog input
     #      ReadoutResonatorIQ - returns 4 IQs, since we have a dual analog input
     # Therefore, the class must be consistent. The returned readout_cls can be either "single" or "dual"
-    readout_cls = validate_readout(qubit_pairs, sweep)
+    node.namespace["readout_cls"] = validate_readout(qubit_pairs, sweep)
 
     # Temporary changes to the Quam for the sake of the program. These are:
     #      - The readout pulse length is temporarily changed to match the sweep. This is because this node sweeps the readout length.
@@ -137,6 +125,28 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     for qubit_pair in qubit_pairs:
         modify_and_track_readout_pulse(qubit_pair, sweep["pulse_length"], node.namespace["tracked_resonators"])
         modify_and_track_point(qubit_pair, node.parameters.detuning, node.namespace["tracked_original_detunings"])
+
+
+# %% {Create_QUA_program}
+@node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
+def create_qua_program(node: QualibrationNode[Parameters, Quam]):
+    """Build the sweep axes and the QUA pulse sequence."""
+
+    # ── Experiment parameters (Python side) ──────────────────────────────
+
+    # Qubit-pairs, sweep and readout class (prepared in apply_tracked_changes)
+    qubit_pairs = node.namespace["qubit_pairs"]
+    sweep = node.namespace["readout_sweep"]
+    readout_cls = node.namespace["readout_cls"]
+
+    # Number of shots per detuning point
+    n_avg = node.parameters.num_shots
+
+    # Ensure that the machine is set up to track the integrated voltage
+    node.machine.reset_voltage_sequence(extract_vgs_id(qubit_pairs), track_integrated_voltage=True)
+
+    # The array size will be used in the stream processing
+    array_size = sweep["array_size"]
 
     # The swept axes. Buffer order is (measure_duration) then (n_runs).
     node.namespace["sweep_axes"] = {
@@ -338,21 +348,29 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
         plt.show()
 
 
+# %% {Revert_tracked_changes}
+@node.run_action()
+def revert_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Revert all temporary state overrides (runs also when simulating)."""
+    revert_all_tracked_changes(node)
+
+    # Restore the original measure-point detunings
+    original_detunings = node.namespace.get("tracked_original_detunings")
+    if original_detunings and "qubit_pairs" in node.namespace:
+        for qubit_pair in node.namespace["qubit_pairs"]:
+            dot_pair = qubit_pair.quantum_dot_pair
+            if dot_pair.name in original_detunings:
+                dot_pair_gate_set = dot_pair.voltage_sequence.gate_set
+                point_name = dot_pair._create_point_name("measure")
+                point = dot_pair_gate_set.get_macros()[point_name]
+                point.voltages[dot_pair.name] = original_detunings[dot_pair.name]
+    node.namespace.pop("tracked_original_detunings", None)
+
+
 # %% {Update_state}
 @node.run_action(skip_if=node.parameters.simulate or node.parameters.use_simulated_data)
 def update_state(node: QualibrationNode[Parameters, Quam]):
-    """Revert temporary patches, then persist optimal readout length and readout calibration."""
-    for tracked_resonator in node.namespace.get("tracked_resonators", []):
-        tracked_resonator.revert_changes()
-
-    for qubit_pair in node.namespace["qubit_pairs"]:
-        dot_pair = qubit_pair.quantum_dot_pair
-        if dot_pair.name in node.namespace.get("tracked_original_detunings", {}):
-            dot_pair_gate_set = dot_pair.voltage_sequence.gate_set
-            point_name = dot_pair._create_point_name("measure")
-            point = dot_pair_gate_set.get_macros()[point_name]
-            point.voltages[dot_pair.name] = node.namespace["tracked_original_detunings"][dot_pair.name]
-
+    """Persist optimal readout length and readout calibration."""
     fit_results = node.results.get("fit_results")
     if not fit_results:
         return

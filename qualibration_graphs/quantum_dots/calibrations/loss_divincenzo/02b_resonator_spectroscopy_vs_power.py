@@ -25,6 +25,7 @@ from calibration_utils.resonator_spectroscopy_vs_power import (
 )
 from quam_builder.architecture.quantum_dots.components import ReadoutResonatorSingle
 from quam_builder.tools.power_tools import calculate_voltage_scaling_factor
+from calibration_utils.common_utils.macro_updates import revert_all_tracked_changes
 from qualibration_libs.core import tracked_updates
 from qualibration_libs.data import XarrayDataFetcher
 from qualibration_libs.runtime import simulate_and_plot
@@ -86,6 +87,35 @@ def custom_param(node: QualibrationNode[Parameters, Quam]):
 node.machine = Quam.load()
 
 
+# %% {Apply_tracked_changes}
+@node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
+def apply_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Apply temporary state overrides for this run (reverted in ``revert_tracked_changes``)."""
+    u = unit(coerce_to_integer=True)
+
+    node.namespace["sensors"] = sensors = get_sensors(node)
+
+    # ── Prepare QuAM for the power sweep (Python side, before QUA runs) ──
+    #
+    # Strategy: configure the readout pulse at MAX power in QuAM, then in QUA
+    # scale it down with `amplitude_scale` to reach lower powers.
+    # tracked_updates remembers these edits so they can be reverted in revert_tracked_changes.
+    node.namespace["tracked_resonators"] = []
+    for i, sensor in enumerate(sensors):
+        with tracked_updates(sensor.readout_resonator, auto_revert=False, dont_assign_to_none=True) as resonator:
+            if isinstance(resonator._obj, ReadoutResonatorSingle):
+                # Direct amplitude on a simple readout line: set voltage for max_power_dbm
+                base_amplitude = u.dBm2volts(node.parameters.max_power_dbm, Z=50)
+                resonator.operations["readout"].amplitude = base_amplitude
+            else:
+                # More general resonator model: set output power via QuAM helper
+                resonator.set_output_power(
+                    power_in_dbm=node.parameters.max_power_dbm,
+                    max_amplitude=node.parameters.max_amp,
+                )
+            node.namespace["tracked_resonators"].append(resonator)
+
+
 # %% {Create_QUA_program}
 @node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
 def create_qua_program(node: QualibrationNode[Parameters, Quam]):
@@ -104,28 +134,8 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
         node.parameters.num_power_points,
     )
 
-    node.namespace["sensors"] = sensors = get_sensors(node)
+    sensors = node.namespace["sensors"]
     num_sensors = len(sensors)
-
-    # ── Prepare QuAM for the power sweep (Python side, before QUA runs) ──
-    #
-    # Strategy: configure the readout pulse at MAX power in QuAM, then in QUA
-    # scale it down with `amplitude_scale` to reach lower powers.
-    # tracked_updates remembers these edits so they can be reverted in update_state.
-    node.namespace["tracked_resonators"] = []
-    for i, sensor in enumerate(sensors):
-        with tracked_updates(sensor.readout_resonator, auto_revert=False, dont_assign_to_none=True) as resonator:
-            if isinstance(resonator._obj, ReadoutResonatorSingle):
-                # Direct amplitude on a simple readout line: set voltage for max_power_dbm
-                base_amplitude = u.dBm2volts(node.parameters.max_power_dbm, Z=50)
-                resonator.operations["readout"].amplitude = base_amplitude
-            else:
-                # More general resonator model: set output power via QuAM helper
-                resonator.set_output_power(
-                    power_in_dbm=node.parameters.max_power_dbm,
-                    max_amplitude=node.parameters.max_amp,
-                )
-            node.namespace["tracked_resonators"].append(resonator)
 
     # Dimensionless scale factors applied in QUA to the max-amplitude pulse.
     # Geometric spacing: equal steps in log(power) from min_power to max_power.
@@ -291,14 +301,17 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
         plt.show()
 
 
+# %% {Revert_tracked_changes}
+@node.run_action()
+def revert_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Revert all temporary state overrides (runs also when simulating)."""
+    revert_all_tracked_changes(node)
+
+
 # %% {Update_state}
 @node.run_action(skip_if=node.parameters.simulate or node.parameters.use_simulated_data)
 def update_state(node: QualibrationNode[Parameters, Quam]):
     """Update the relevant parameters if the sensor data analysis was successful."""
-    # Revert the change done at the beginning of the node
-    for tracked_resonator in node.namespace.get("tracked_resonators", []):
-        tracked_resonator.revert_changes()
-
     # Update the state
     with node.record_state_updates():
         for s in node.namespace["sensors"]:

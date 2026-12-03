@@ -25,7 +25,7 @@ from calibration_utils.qubit_spectroscopy_chirp import (
 from qualibration_libs.runtime import simulate_and_plot
 from qualibration_libs.data import XarrayDataFetcher
 from qualibration_libs.parameters.experiment import get_qubits
-from calibration_utils.common_utils.macro_updates import change_macro_tracked, revert_tracked_macros
+from calibration_utils.common_utils.macro_updates import change_macro_tracked, revert_all_tracked_changes
 
 
 # %% {Node initialization}
@@ -82,6 +82,14 @@ def custom_param(node: QualibrationNode[Parameters, Quam]):
 node.machine = Quam.load()
 
 
+# %% {Apply_tracked_changes}
+@node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
+def apply_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Apply temporary state overrides for this run (reverted in ``revert_tracked_changes``)."""
+    node.namespace["qubits"] = qubits = get_qubits(node)
+    change_macro_tracked(node, qubits)  # Applies any node parameter updates to custom macros
+
+
 # %% {Create_QUA_program}
 @node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
 def create_qua_program(node: QualibrationNode[Parameters, Quam]):
@@ -91,10 +99,8 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
 
     # ── Experiment parameters (Python side) ──────────────────────────────
 
-    node.namespace["qubits"] = qubits = get_qubits(node)
+    qubits = node.namespace["qubits"]
     num_qubits = len(qubits)
-
-    change_macro_tracked(node, qubits)  # Applies any node parameter updates to custom macros
 
     # Resolve the spectroscopy pulse from the pulse family stored in the Quam state.
     operation_name = resolve_operation_name(node, node.parameters.operation)
@@ -285,11 +291,17 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
         plt.show()
 
 
+# %% {Revert_tracked_changes}
+@node.run_action()
+def revert_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Revert all temporary state overrides (runs also when simulating)."""
+    revert_all_tracked_changes(node)
+
+
 # %% {Update_state}
 @node.run_action(skip_if=node.parameters.simulate or node.parameters.use_simulated_data)
 def update_state(node: QualibrationNode[Parameters, Quam]):
     """Update the qubit frequency from threshold-based analysis."""
-    revert_tracked_macros(node)
     with node.record_state_updates():
         for q in node.namespace["qubits"]:
             if node.outcomes[q.name] == "failed":

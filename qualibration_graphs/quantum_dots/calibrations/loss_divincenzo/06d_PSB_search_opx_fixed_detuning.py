@@ -26,7 +26,7 @@ from calibration_utils.psb_search_fixed_detuning import (
 )
 from qualibration_libs.data import XarrayDataFetcher
 from qualibration_libs.runtime import simulate_and_plot
-from calibration_utils.common_utils.macro_updates import change_macro_tracked, revert_tracked_macros
+from calibration_utils.common_utils.macro_updates import change_macro_tracked, revert_all_tracked_changes
 
 
 # %% {Node initialization}
@@ -63,8 +63,8 @@ Figures:
 - Labeled S/T histograms with either the Barthel analytic fit or GMM Gaussian components
 
 State update:
-Reverts any temporary detuning override, then (if the fit succeeded) updates the
-integration-weights angle and discrimination threshold on the corresponding sensor dot.
+Any temporary detuning override is reverted beforehand (also when simulating), then (if the
+fit succeeded) the node updates the integration-weights angle and discrimination threshold on the corresponding sensor dot.
 """
 
 
@@ -85,13 +85,10 @@ def custom_param(node: QualibrationNode[Parameters, Quam]):
 node.machine = Quam.load()
 
 
-# %% {Create_QUA_program}
+# %% {Apply_tracked_changes}
 @node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
-def create_qua_program(node: QualibrationNode[Parameters, Quam]):
-    """Build the sweep axes and the QUA pulse sequence."""
-
-    # ── Experiment parameters (Python side) ──────────────────────────────
-
+def apply_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Apply temporary state overrides for this run (reverted in ``revert_tracked_changes``)."""
     # Select which qubits participate and resolve the paired PSB readout dots
     qubits, qubit_dot_pairs = resolve_qubits_and_dot_pairs(node)
     node.namespace["qubits"] = qubits
@@ -99,13 +96,25 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
 
     change_macro_tracked(node, qubits)  # Applies any node parameter updates to custom macros
 
-    # Number of shots at the fixed measurement point
-    n_avg = node.parameters.num_shots
-
-    # Temporary detuning override tracking (reverted in update_state)
+    # Temporary detuning override tracking (reverted in revert_tracked_changes)
     node.namespace["tracked_original_detunings"] = {}
     for _, dot_pair in qubit_dot_pairs:
         modify_and_track_point(dot_pair, node.parameters.detuning, node.namespace["tracked_original_detunings"])
+
+
+# %% {Create_QUA_program}
+@node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
+def create_qua_program(node: QualibrationNode[Parameters, Quam]):
+    """Build the sweep axes and the QUA pulse sequence."""
+
+    # ── Experiment parameters (Python side) ──────────────────────────────
+
+    # Qubits and paired PSB readout dots (resolved in apply_tracked_changes)
+    qubits = node.namespace["qubits"]
+    qubit_dot_pairs = node.namespace["qubit_dot_pairs"]
+
+    # Number of shots at the fixed measurement point
+    n_avg = node.parameters.num_shots
 
     # The only streamed axis is the shot index.
     node.namespace["sweep_axes"] = {
@@ -278,18 +287,28 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
         plt.show()
 
 
+# %% {Revert_tracked_changes}
+@node.run_action()
+def revert_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Revert all temporary state overrides (runs also when simulating)."""
+    revert_all_tracked_changes(node)
+
+    # Restore the original measure-point detunings
+    original_detunings = node.namespace.get("tracked_original_detunings")
+    if original_detunings and "qubit_dot_pairs" in node.namespace:
+        for _, dot_pair in node.namespace["qubit_dot_pairs"]:
+            if dot_pair.name in original_detunings:
+                gate_set = dot_pair.voltage_sequence.gate_set
+                point_name = dot_pair._create_point_name("measure")
+                point = gate_set.get_macros()[point_name]
+                point.voltages[dot_pair.name] = original_detunings[dot_pair.name]
+    node.namespace.pop("tracked_original_detunings", None)
+
+
 # %% {Update_state}
 @node.run_action(skip_if=node.parameters.simulate or node.parameters.use_simulated_data)
 def update_state(node: QualibrationNode[Parameters, Quam]):
-    """Revert temporary patches, then persist fixed-point readout calibration."""
-    revert_tracked_macros(node)
-    for _, dot_pair in node.namespace["qubit_dot_pairs"]:
-        if dot_pair.name in node.namespace.get("tracked_original_detunings", {}):
-            gate_set = dot_pair.voltage_sequence.gate_set
-            point_name = dot_pair._create_point_name("measure")
-            point = gate_set.get_macros()[point_name]
-            point.voltages[dot_pair.name] = node.namespace["tracked_original_detunings"][dot_pair.name]
-
+    """Persist fixed-point readout calibration."""
     fit_results = node.results.get("fit_results")
     if not fit_results:
         return

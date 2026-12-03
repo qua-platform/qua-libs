@@ -23,7 +23,7 @@ from calibration_utils.charge_state_readout_time_optimization import (
 from qualibration_libs.runtime import simulate_and_plot
 from qualibration_libs.data import XarrayDataFetcher
 from qualibration_libs.core import tracked_updates
-from calibration_utils.common_utils.macro_updates import change_macro_tracked, revert_tracked_macros
+from calibration_utils.common_utils.macro_updates import change_macro_tracked, revert_all_tracked_changes
 
 # %% {Node initialization}
 description = """
@@ -83,38 +83,21 @@ def custom_param(node: QualibrationNode[Parameters, Quam]):
 node.machine = Quam.load()
 
 
-# %% {Create_QUA_program}
+# %% {Apply_tracked_changes}
 @node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
-def create_qua_program(node: QualibrationNode[Parameters, Quam]):
-    """Build the integration-time sweep and the QUA pulse sequence."""
-
-    # ── Experiment parameters (Python side) ──────────────────────────────
-
+def apply_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Apply temporary state overrides for this run (reverted in ``revert_tracked_changes``)."""
     # Extract the dot pairs and sensors
-    node.namespace["quantum_dot_pairs"], _ = quantum_dot_pairs, vgs_id = get_dot_pairs(node)
-    node.namespace["all_sensors"] = all_sensors = get_dot_pair_sensors(node)
+    quantum_dot_pairs, vgs_id = get_dot_pairs(node)
+    node.namespace["quantum_dot_pairs"] = quantum_dot_pairs
+    node.namespace["vgs_id"] = vgs_id
+    node.namespace["all_sensors"] = get_dot_pair_sensors(node)
 
     change_macro_tracked(node, quantum_dot_pairs)  # Applies any node parameter updates to custom macros
 
-    # Ensure that the machine is set up to track the integrated voltage
-    node.machine.reset_voltage_sequence(vgs_id, track_integrated_voltage=True)
-
-    # Number of averages
-    n_avg = node.parameters.num_shots
-
-    # Set up the integration time array
-    integration_times = np.arange(
-        node.parameters.integration_time_start,
-        node.parameters.integration_time_stop,
-        node.parameters.integration_time_step,
-    )
-    # measure_accumulated takes the number of samples, which is determined by the integration time step
-    samples_per_chunk = node.parameters.integration_time_step // 4
-    array_size = len(integration_times)
-
     # Temporarily set the readout pulse length to cover the full integration time range.
     # measure_accumulated chunks data within the readout pulse, so the pulse must be at
-    # least as long as the maximum integration time. Reverted in update_state.
+    # least as long as the maximum integration time. Reverted in revert_tracked_changes.
     node.namespace["tracked_resonators"] = []
     unique_sensors = {s.name: s for pair in quantum_dot_pairs for s in pair.sensor_dots}
     # Validate all pair-specific readout operations exist before modifying any state.
@@ -135,6 +118,35 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
             with tracked_updates(s.readout_resonator, auto_revert=False, dont_assign_to_none=True) as resonator:
                 resonator.operations[op_name].length = node.parameters.integration_time_stop
                 node.namespace["tracked_resonators"].append(resonator)
+
+
+# %% {Create_QUA_program}
+@node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
+def create_qua_program(node: QualibrationNode[Parameters, Quam]):
+    """Build the integration-time sweep and the QUA pulse sequence."""
+
+    # ── Experiment parameters (Python side) ──────────────────────────────
+
+    # Dot pairs and sensors (selected in apply_tracked_changes)
+    quantum_dot_pairs = node.namespace["quantum_dot_pairs"]
+    vgs_id = node.namespace["vgs_id"]
+    all_sensors = node.namespace["all_sensors"]
+
+    # Ensure that the machine is set up to track the integrated voltage
+    node.machine.reset_voltage_sequence(vgs_id, track_integrated_voltage=True)
+
+    # Number of averages
+    n_avg = node.parameters.num_shots
+
+    # Set up the integration time array
+    integration_times = np.arange(
+        node.parameters.integration_time_start,
+        node.parameters.integration_time_stop,
+        node.parameters.integration_time_step,
+    )
+    # measure_accumulated takes the number of samples, which is determined by the integration time step
+    samples_per_chunk = node.parameters.integration_time_step // 4
+    array_size = len(integration_times)
 
     # Register the sweep axes to be added to the dataset when fetching data.
     node.namespace["sweep_axes"] = {
@@ -335,16 +347,17 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
         plt.show()
 
 
+# %% {Revert_tracked_changes}
+@node.run_action()
+def revert_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Revert all temporary state overrides (runs also when simulating)."""
+    revert_all_tracked_changes(node)
+
+
 # %% {Update_state}
 @node.run_action(skip_if=node.parameters.simulate or node.parameters.use_simulated_data)
 def update_state(node: QualibrationNode[Parameters, Quam]):
     """Update the relevant parameters if the data analysis was successful."""
-    revert_tracked_macros(node)
-
-    # Revert the readout length change done at the beginning of the node
-    for tracked_resonator in node.namespace.get("tracked_resonators", []):
-        tracked_resonator.revert_changes()
-
     with node.record_state_updates():
         quantum_dot_pairs = node.namespace["quantum_dot_pairs"]
         all_sensors = node.namespace["all_sensors"]

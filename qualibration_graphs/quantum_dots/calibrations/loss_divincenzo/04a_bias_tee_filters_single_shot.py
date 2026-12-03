@@ -21,6 +21,7 @@ from calibration_utils.bias_tee_filters_single_shot import (
     generate_simulated_dataset,
     get_elements,
 )
+from calibration_utils.common_utils.macro_updates import revert_all_tracked_changes
 from qualibration_libs.core import tracked_updates
 from qualibration_libs.data import XarrayDataFetcher
 from qualibration_libs.runtime import simulate_and_plot
@@ -83,6 +84,22 @@ def custom_param(node: QualibrationNode[Parameters, Quam]):
 node.machine = Quam.load()
 
 
+# %% {Apply_tracked_changes}
+@node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
+def apply_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Apply temporary state overrides for this run (reverted in ``revert_tracked_changes``)."""
+    # Sensors used for readout (each has its own resonator line)
+    node.namespace["sensors"] = sensors = get_sensors(node)
+
+    # Extend the readout pulse so one acquisition covers the full sliced-demodulation window.
+    tracked_resonators = []
+    for sensor in sensors:
+        with tracked_updates(sensor.readout_resonator, auto_revert=False, dont_assign_to_none=True) as resonator:
+            resonator.operations["readout"].length = node.parameters.measurement_time
+            tracked_resonators.append(resonator)
+    node.namespace["tracked_resonators"] = tracked_resonators
+
+
 # %% {Create_QUA_program}
 @node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
 def create_qua_program(node: QualibrationNode[Parameters, Quam]):
@@ -94,22 +111,14 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     elements, vgs_id = get_elements(node)
     node.namespace["elements"] = elements
 
-    # Sensors used for readout (each has its own resonator line)
-    node.namespace["sensors"] = sensors = get_sensors(node)
+    # Sensors used for readout (selected in apply_tracked_changes)
+    sensors = node.namespace["sensors"]
     num_sensors = len(sensors)
 
     # Ensure that the machine is tracking the integrated voltage, for compensation
     node.machine.reset_voltage_sequence(vgs_id, track_integrated_voltage=True)
 
     n_avg = node.parameters.num_shots  # number of repetitions averaged for each time trace
-
-    # Extend the readout pulse so one acquisition covers the full sliced-demodulation window.
-    tracked_resonators = []
-    for sensor in sensors:
-        with tracked_updates(sensor.readout_resonator, auto_revert=False, dont_assign_to_none=True) as resonator:
-            resonator.operations["readout"].length = node.parameters.measurement_time
-            tracked_resonators.append(resonator)
-    node.namespace["tracked_resonators"] = tracked_resonators
 
     # Time axis: split the measurement into chunks set by the integration time
     num_chunks = node.parameters.measurement_time // node.parameters.integration_time
@@ -232,8 +241,6 @@ def simulate_qua_program(node: QualibrationNode[Parameters, Quam]):
         "wf_report": wf_report,
         # "samples": samples,
     }
-    for resonator in node.namespace.pop("tracked_resonators", []):
-        resonator.revert_changes()
 
 
 # %% {Execute}
@@ -262,8 +269,6 @@ def execute_qua_program(node: QualibrationNode[Parameters, Quam]):
         node.log(job.execution_report())
     # Register the raw dataset
     node.results["ds_raw"] = dataset
-    for resonator in node.namespace.pop("tracked_resonators", []):
-        resonator.revert_changes()
 
 
 # %% {Generate_simulated_data}
@@ -278,8 +283,6 @@ def generate_simulated_data(node: QualibrationNode[Parameters, Quam]):
 @node.run_action(skip_if=node.parameters.load_data_id is None)
 def load_data(node: QualibrationNode[Parameters, Quam]):
     """Load a previously acquired dataset."""
-    for resonator in node.namespace.pop("tracked_resonators", []):
-        resonator.revert_changes()
     load_data_id = node.parameters.load_data_id
     # Load the specified dataset
     node.load_from_id(node.parameters.load_data_id)
@@ -318,6 +321,13 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
         plt.show()
 
 
+# %% {Revert_tracked_changes}
+@node.run_action()
+def revert_tracked_changes(node: QualibrationNode[Parameters, Quam]):
+    """Revert all temporary state overrides (runs also when simulating)."""
+    revert_all_tracked_changes(node)
+
+
 # %% {Update_state}
 @node.run_action(skip_if=node.parameters.simulate or node.parameters.use_simulated_data)
 def update_state(node: QualibrationNode[Parameters, Quam]):
@@ -329,9 +339,6 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
 
     See https://docs.quantum-machines.co/latest/docs/Guides/output_filter/
     """
-    for resonator in node.namespace.pop("tracked_resonators", []):
-        resonator.revert_changes()
-
     elements = node.namespace["elements"]
 
     with node.record_state_updates():
