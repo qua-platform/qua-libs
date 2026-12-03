@@ -274,7 +274,8 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                 continue
 
             fit_result = node.results["fit_results"][qubit.name]
-            qubit.macros[node.parameters.operation].update(duration=fit_result["optimal_duration"])
+            # Macro durations are in clock cycles
+            qubit.macros[node.parameters.operation].update(duration=int(round(fit_result["optimal_duration"] / 4)))
 
 
 # %% {Save_results}

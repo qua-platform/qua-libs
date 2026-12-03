@@ -10,29 +10,33 @@ be found in the
 If you are editing macros for the first time, the goal is simple:
 
 1. define the macro logic here
-2. register the macro in `../my_macros.py`
-3. run `python ../my_macros.py` to wire it into the machine state
+2. register the macro in [`quam_config/my_macros.py`](../../my_macros.py)
+3. from the `quam_config` folder, run `python my_macros.py` to wire it into the machine state
 
 ## Recommended Pattern
 
 Each macro in this folder should usually have:
 
-1. a macro class inheriting from `CustomMacro`
+1. a macro class inheriting from `CustomStateMacro`
 2. configurable fields declared directly on that macro dataclass
 3. an `apply(...)` method containing the QUA logic
 4. an `inferred_duration` property describing the macro duration, when known
+
+As in `quam-builder`, duration fields are in clock cycles (1 cycle = 4 ns).
+Convert them with `clock_cycles_to_ns` (from `quam_builder.tools.qua_tools`)
+before passing them to `VoltageSequence` commands, which take nanoseconds.
 
 Example:
 
 ```python
 @quam_dataclass
-class MyInitializeMacro(CustomMacro):
-    ramp_duration: int = 200
-    hold_duration: int = 400
+class MyInitializeMacro(CustomStateMacro):
+    ramp_duration: int = 50  # clock cycles
+    hold_duration: int = 100  # clock cycles
 
     @property
     def inferred_duration(self) -> float | None:
-        return (self.ramp_duration + self.hold_duration) * 1e-9
+        return (self.ramp_duration + self.hold_duration) * 4e-9
 
     def apply(self, **kwargs):
         params = self.resolve_params(**kwargs)
@@ -43,9 +47,9 @@ class MyInitializeMacro(CustomMacro):
 
 ## What `Parameters` Means
 
-Every `CustomMacro` subclass automatically exposes a `Parameters` attribute. 
+Every `CustomStateMacro` subclass automatically exposes a `Parameters` attribute. 
 The `Parameters` attribute is the bridge between a macro's necessary attributes, 
-and a Qualibrate node's `Parameters` usage. `CustomMacro` auto-generates the 
+and a Qualibrate node's `Parameters` usage. `CustomStateMacro` auto-generates the 
 `Parameters` class by reading the macro's class attributes. 
 
 `my_macros.py` uses it like this:
@@ -71,7 +75,7 @@ parameter fields are not mixed into `MacroParameters`.
 
 ## What `resolve_params(...)` Does
 
-`resolve_params(**kwargs)` is a convenience helper provided by `CustomMacro`.
+`resolve_params(**kwargs)` is a convenience helper provided by `CustomStateMacro`.
 It builds a dictionary by iterating over the macro's dataclass fields and, for
 each field name, choosing between:
 
@@ -113,13 +117,13 @@ Example:
 
 ```python
 @quam_dataclass
-class MyInitializeMacro(CustomMacro):
-    ramp_duration: int = 200
-    hold_duration: int = 400
+class MyInitializeMacro(CustomStateMacro):
+    ramp_duration: int = 50  # clock cycles
+    hold_duration: int = 100  # clock cycles
 
     @property
     def inferred_duration(self) -> float | None:
-        return (self.ramp_duration + self.hold_duration) * 1e-9
+        return (self.ramp_duration + self.hold_duration) * 4e-9
 
     def apply(self, **kwargs):
         params = self.resolve_params(**kwargs)
@@ -145,13 +149,13 @@ The same behavior can be written out directly:
 
 ```python
 @quam_dataclass
-class MyInitializeMacro(CustomMacro):
-    ramp_duration: int = 200
-    hold_duration: int = 400
+class MyInitializeMacro(CustomStateMacro):
+    ramp_duration: int = 50  # clock cycles
+    hold_duration: int = 100  # clock cycles
 
     @property
     def inferred_duration(self) -> float | None:
-        return (self.ramp_duration + self.hold_duration) * 1e-9
+        return (self.ramp_duration + self.hold_duration) * 4e-9
 
     def apply(
         self,

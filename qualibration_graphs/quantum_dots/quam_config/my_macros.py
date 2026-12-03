@@ -11,9 +11,9 @@ It has three roles:
 3. Provide a small ``main()`` helper that wires the selected macros onto the
    machine and saves the updated QUAM state.
 
-The actual macro implementations live in ``state_macros/``. Each macro class
-inherits from ``CustomMacro``, which auto-generates a ``Parameters`` model
-from the macro's own dataclass fields. ``MacroParameters`` below simply mixes
+The actual macro implementations live in ``custom_macros/state_macros/``. Each
+macro class inherits from ``CustomStateMacro``, which auto-generates a
+``Parameters`` model from the macro's own dataclass fields. ``MacroParameters`` below simply mixes
 the generated parameter models of the macros listed in ``selected_macros``.
 
 State macros are wired at the ``QuantumDotPair`` level. In practice this
@@ -32,7 +32,7 @@ from quam_builder.architecture.quantum_dots.operations.names import SingleQubitM
 
 from qualibrate.core.parameters import RunnableParameters
 from quam_config import Quam
-from quam_config.state_macros import (
+from quam_config.custom_macros.state_macros import (
     HeraldedInitializeMacro,
     MeasureMacro,
 )

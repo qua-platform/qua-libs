@@ -6,9 +6,9 @@ be found in the
 
 This file shows the recommended pattern for defining custom state macros:
 
-1. Subclass ``CustomMacro``.
+1. Subclass ``CustomStateMacro``.
 2. Declare the configurable fields directly on the macro dataclass.
-3. Let ``CustomMacro.Parameters`` automatically derive a Qualibrate-friendly
+3. Let ``CustomStateMacro.Parameters`` automatically derive a Qualibrate-friendly
    parameter model from those dataclass fields. Those fields are exposed in
    nodes when the macro is selected in ``quam_config/my_macros.py``.
 4. Implement ``inferred_duration`` when you can estimate how long the macro
@@ -17,6 +17,10 @@ This file shows the recommended pattern for defining custom state macros:
    reason about the expected timing of a macro. If the duration is not known
    ahead of time, returning ``None`` is acceptable.
 
+As in ``quam-builder``, duration fields are in clock cycles (1 cycle = 4 ns).
+Convert them with ``clock_cycles_to_ns`` before passing them to
+``VoltageSequence`` commands, which take nanoseconds.
+
 The examples progress from a minimal placeholder macro, to a balanced
 round-trip initialize sequence, to a heralded initialize routine built on
 top of that round-trip primitive.
@@ -24,7 +28,8 @@ top of that round-trip primitive.
 
 from typing import Optional, Literal
 
-from quam_builder.architecture.quantum_dots import CustomMacro
+from quam_builder.architecture.quantum_dots import CustomStateMacro
+from quam_builder.tools.qua_tools import clock_cycles_to_ns
 from quam.core import quam_dataclass
 
 from qm.qua import align, strict_timing_, assign, declare, if_, while_, Cast
@@ -42,7 +47,7 @@ __all__ = [
 
 
 @quam_dataclass
-class InitializeMacro(CustomMacro):
+class InitializeMacro(CustomStateMacro):
     """Minimal example initialize macro.
 
     This class is intentionally simple. Use it as a starting point if you
@@ -50,8 +55,8 @@ class InitializeMacro(CustomMacro):
     own initialize behaviour.
     """
 
-    initialize_macro_point_duration: int = 1000
-    """Hold duration of the Initialize voltage point."""
+    initialize_macro_point_duration: int = 250
+    """Hold duration of the Initialize voltage point, in clock cycles."""
 
     @property
     def inferred_duration(self) -> float | None:
@@ -73,7 +78,7 @@ class InitializeMacro(CustomMacro):
 
 
 @quam_dataclass
-class BalancedRoundTripInitializeMacro(CustomMacro):
+class BalancedRoundTripInitializeMacro(CustomStateMacro):
     """Balanced round-trip: ramp 0 → -V → +V → 0 through a named voltage point.
 
     Shape (per channel):
@@ -89,14 +94,14 @@ class BalancedRoundTripInitializeMacro(CustomMacro):
     ``2 * ramp_duration`` to preserve the same slope (consistent dV/dt).
     """
 
-    initialize_macro_zero_duration: int = 100
-    """The amount of time to idle at zero voltage after the round trip."""
-    initialize_macro_ramp_duration: int = 500
-    """The ramp duration to the initalize voltage coordinate."""
-    initialize_macro_hold_duration: int = 500
-    """The hold duration at the initialize voltage coordinate."""
+    initialize_macro_zero_duration: int = 25
+    """The amount of time to idle at zero voltage after the round trip, in clock cycles."""
+    initialize_macro_ramp_duration: int = 125
+    """The ramp duration to the initialize voltage coordinate, in clock cycles."""
+    initialize_macro_hold_duration: int = 125
+    """The hold duration at the initialize voltage coordinate, in clock cycles."""
     initialize_macro_point_name: str = "initialize"
-    """The voltage point name."""
+    """The voltage point name. A dict of voltages is also accepted as a runtime override."""
 
     @property
     def inferred_duration(self) -> float | None:
@@ -104,7 +109,7 @@ class BalancedRoundTripInitializeMacro(CustomMacro):
             4 * self.initialize_macro_ramp_duration
             + 2 * self.initialize_macro_hold_duration
             + self.initialize_macro_zero_duration
-        ) * 1e-9
+        ) * 4e-9
 
     def apply(
         self,
@@ -114,9 +119,10 @@ class BalancedRoundTripInitializeMacro(CustomMacro):
         params = self.resolve_params(**kwargs)
         # Check if any arguments have been passed to the macro, and make sure to fall back to the
         # class attribute as a default.
-        ramp = params["initialize_macro_ramp_duration"]
-        hold = params["initialize_macro_hold_duration"]
-        zero = params["initialize_macro_zero_duration"]
+        # Macro durations are in clock cycles; the VoltageSequence takes nanoseconds.
+        ramp = clock_cycles_to_ns(params["initialize_macro_ramp_duration"])
+        hold = clock_cycles_to_ns(params["initialize_macro_hold_duration"])
+        zero = clock_cycles_to_ns(params["initialize_macro_zero_duration"])
         point_name = params["initialize_macro_point_name"]
 
         # Create dicts of positive and negative voltage points
@@ -184,9 +190,9 @@ class HeraldedInitializeMacro(BalancedRoundTripInitializeMacro):
     heralded_qubit_name_to_drive: Optional[str] = None
     """The name of the qubit to drive."""
     heralded_meas_ramp_duration: Optional[int] = None
-    """The ramp duration to the measure point."""
+    """The ramp duration to the measure point, in clock cycles."""
     heralded_meas_buffer_duration: Optional[int] = None
-    """The buffer duration in the measure macro."""
+    """The buffer duration in the measure macro, in clock cycles."""
 
     @property
     def inferred_duration(self) -> float | None:
@@ -223,9 +229,10 @@ class HeraldedInitializeMacro(BalancedRoundTripInitializeMacro):
         if qubit_name is None:
             # Extract the qubit pair whose quantum_dot_pair is the owner
             qubit_pair = next(qp for qp in owner.machine.qubit_pairs.values() if qp.quantum_dot_pair is owner)
-            qubit_name = getattr(qubit_pair, f"qubit_{qubit_role}", None)
-            if qubit_name is None:
+            qubit_attr = getattr(qubit_pair, f"qubit_{qubit_role}", None)
+            if qubit_attr is None:
                 raise ValueError("Failed to resolve qubit")
+            qubit_name = qubit_attr.name
 
         vs = owner.voltage_sequence
         gates = [ch_name for ch_name in vs.gate_set.channels.keys()]
