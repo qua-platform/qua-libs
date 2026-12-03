@@ -50,14 +50,11 @@ def process_raw_dataset(ds: xr.Dataset, node: QualibrationNode) -> xr.Dataset:
     return ds
 
 
-_MIN_THRESHOLD_RUN_POINTS = 3
-
-
 def _contiguous_run_at_peak(signal: np.ndarray, threshold: float) -> Optional[slice]:
     """Return the contiguous above-threshold run containing the signal maximum.
 
-    Returns ``None`` if the signal has no finite values, the maximum is below
-    ``threshold``, or the run has fewer than ``_MIN_THRESHOLD_RUN_POINTS`` points.
+    Returns ``None`` if the signal has no finite values or the maximum is below
+    ``threshold``. A single point above threshold is a valid run.
     """
     if not np.any(np.isfinite(signal)):
         return None
@@ -71,8 +68,6 @@ def _contiguous_run_at_peak(signal: np.ndarray, threshold: float) -> Optional[sl
     stop = peak + 1
     while stop < len(signal) and above[stop]:
         stop += 1
-    if stop - start < _MIN_THRESHOLD_RUN_POINTS:
-        return None
     return slice(start, stop)
 
 
@@ -82,8 +77,7 @@ def find_frequency_by_threshold(ds: xr.Dataset, node: QualibrationNode) -> Dict[
     For each qubit, reads the thresholded ``state(qubit, detuning)`` trace
     directly from the dataset. The contiguous run of detuning points at or
     above ``signal_threshold`` that contains the signal maximum is selected;
-    runs shorter than ``_MIN_THRESHOLD_RUN_POINTS`` are reported as failures.
-    The centre frequency is the signal-weighted mean of the run's detunings,
+    above-threshold points outside that run are ignored. The centre frequency is the signal-weighted mean of the run's detunings,
     and the reported FWHM is the full span of the run.
 
     Parameters
