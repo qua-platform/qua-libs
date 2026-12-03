@@ -141,6 +141,11 @@ for i, q in enumerate(machine.qubits.values()):
     if q.name not in machine.active_qubit_names:
         machine.active_qubit_names.append(q.name)
 
+# Set all qubit pairs to be active
+for pair in machine.qubit_pairs.values():
+    if pair.name not in machine.active_qubit_pair_names:
+        machine.active_qubit_pair_names.append(pair.name)
+
 
 ##############################
 # %%   Sensor Properties #####
