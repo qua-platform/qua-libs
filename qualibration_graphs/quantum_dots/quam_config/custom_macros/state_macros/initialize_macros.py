@@ -6,9 +6,9 @@ be found in the
 
 This file shows the recommended pattern for defining custom state macros:
 
-1. Subclass ``CustomMacro``.
+1. Subclass ``CustomStateMacro``.
 2. Declare the configurable fields directly on the macro dataclass.
-3. Let ``CustomMacro.Parameters`` automatically derive a Qualibrate-friendly
+3. Let ``CustomStateMacro.Parameters`` automatically derive a Qualibrate-friendly
    parameter model from those dataclass fields. Those fields are exposed in
    nodes when the macro is selected in ``quam_config/my_macros.py``.
 4. Implement ``inferred_duration`` when you can estimate how long the macro
@@ -24,7 +24,7 @@ top of that round-trip primitive.
 
 from typing import Optional, Literal
 
-from quam_builder.architecture.quantum_dots import CustomMacro
+from quam_builder.architecture.quantum_dots import CustomStateMacro
 from quam.core import quam_dataclass
 
 from qm.qua import align, strict_timing_, assign, declare, if_, while_, Cast
@@ -42,7 +42,7 @@ __all__ = [
 
 
 @quam_dataclass
-class InitializeMacro(CustomMacro):
+class InitializeMacro(CustomStateMacro):
     """Minimal example initialize macro.
 
     This class is intentionally simple. Use it as a starting point if you
@@ -73,7 +73,7 @@ class InitializeMacro(CustomMacro):
 
 
 @quam_dataclass
-class BalancedRoundTripInitializeMacro(CustomMacro):
+class BalancedRoundTripInitializeMacro(CustomStateMacro):
     """Balanced round-trip: ramp 0 → -V → +V → 0 through a named voltage point.
 
     Shape (per channel):
@@ -223,9 +223,10 @@ class HeraldedInitializeMacro(BalancedRoundTripInitializeMacro):
         if qubit_name is None:
             # Extract the qubit pair whose quantum_dot_pair is the owner
             qubit_pair = next(qp for qp in owner.machine.qubit_pairs.values() if qp.quantum_dot_pair is owner)
-            qubit_name = getattr(qubit_pair, f"qubit_{qubit_role}", None)
-            if qubit_name is None:
+            qubit_attr = getattr(qubit_pair, f"qubit_{qubit_role}", None)
+            if qubit_attr is None:
                 raise ValueError("Failed to resolve qubit")
+            qubit_name = qubit_attr.name
 
         vs = owner.voltage_sequence
         gates = [ch_name for ch_name in vs.gate_set.channels.keys()]

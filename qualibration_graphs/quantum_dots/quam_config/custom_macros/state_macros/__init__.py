@@ -6,7 +6,7 @@ classes. A typical workflow is:
 1. Implement or customize a macro in ``initialize_macros.py`` or
    ``measure_macros.py``.
 2. Declare the configurable fields directly on the macro quam_dataclass.
-3. Let ``CustomMacro.Parameters`` auto-generate the corresponding Qualibrate
+3. Let ``CustomStateMacro.Parameters`` auto-generate the corresponding Qualibrate
    parameter model from those fields.
 4. Import the macro in ``quam_config/my_macros.py`` and add it to
    ``selected_macros`` so it is both wired into the machine and exposed
