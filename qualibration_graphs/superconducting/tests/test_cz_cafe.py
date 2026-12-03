@@ -184,9 +184,12 @@ def test_fit_recovers_budget_from_simulated_circuits(angles, p_depol):
     fr, _ = fit_cafe_curve(np.array(DEPTHS), data, np.full(len(DEPTHS), 1e-3))
     eps_incoh, eps_coh = _true_budget(gate, p_depol)
     assert fr.success, fr.message
-    assert fr.incoherent_error == pytest.approx(eps_incoh, abs=1.5e-3)
-    assert fr.coherent_error == pytest.approx(eps_coh, abs=1.5e-3)
-    assert 1 - fr.fidelity == pytest.approx(eps_incoh + eps_coh, abs=2e-3)
+    # Relative tolerances so a fit returning zero cannot pass; the small abs term only covers
+    # the cases whose true value is exactly zero. With both error types present the fit
+    # under-reports the incoherent part by ~20% (prep/undo errors are absorbed into SPAM).
+    assert fr.incoherent_error == pytest.approx(eps_incoh, rel=0.25, abs=1e-5)
+    assert fr.coherent_error == pytest.approx(eps_coh, rel=0.05, abs=1e-5)
+    assert 1 - fr.fidelity == pytest.approx(eps_incoh + eps_coh, rel=0.2)
 
 
 def test_fit_with_characterized_reference_removes_known_coherent_error():
