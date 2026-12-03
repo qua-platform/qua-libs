@@ -96,6 +96,15 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     # Ensure that no virtual value in the OPX array resolves beyond the OPX limit.
     validate_opx_limit(node, opx_axis_name, opx_array)
 
+    # Only a single multiplexed sensor batch is supported: the host resumes the program once per DAC value,
+    # so a second batch would pause again and never be resumed.
+    sensor_batches = list(sensors.batch())
+    if len(sensor_batches) > 1:
+        raise ValueError(
+            f"05c supports a single multiplexed sensor batch, but the selected sensors {sensors.get_names()} form "
+            f"{len(sensor_batches)} batches. Run the node separately for sensors that cannot be measured simultaneously."
+        )
+
     # Register the sweep axes to be added to the dataset when fetching data.
     node.namespace["sweep_axes"] = {
         "sensor": xr.DataArray(sensors.get_names()),
@@ -127,8 +136,8 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
         x = declare(fixed)
         progress = declare(int)
 
-        # Loop over the multiplexed sensors in this outer array. The full 2D map will be repeated for each batch.
-        for multiplexed_sensors in sensors.batch():
+        # Single multiplexed sensor batch (enforced above).
+        for multiplexed_sensors in sensor_batches:
             # This defines the TOTAL HOLD DURATION on each pixel, INCLUDING the readout time.
             # So the duration for each pixel becomes opx_hold_duration + longest readout time in this batch.
             pixel_hold_duration = node.parameters.opx_hold_duration + max(
