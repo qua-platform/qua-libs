@@ -65,7 +65,7 @@ You have a few options to get the code:
 
 Once you have the code locally:
 
-1.  **Navigate to the Directory:** Open a terminal or command prompt and change into the `superconducting` or `nv_center` directory within the downloaded/cloned repository.
+1.  **Navigate to the Directory:** Open a terminal or command prompt and change into the `superconducting`, `nv_center` or `quantum_dots` directory within the downloaded/cloned repository.
 2.  **Activate Virtual Environment:** Ensure your dedicated Python virtual environment (see [Prerequisites](#prerequisites)) is activated.
 3.  **Install the Package:** Run the following command to install the library and its dependencies in editable mode (`-e`), which means changes you make to the source code will be reflected immediately without reinstalling:
 
@@ -83,7 +83,7 @@ Once you have the code locally:
 
 The QUAlibrate framework needs some initial configuration to know where to find calibration scripts, store data, and manage the system state (QUAM).
 
-1.  **Run the Configuration Script:** Execute the provided script from within the `superconducting`/`nv_center` directory:
+1.  **Run the Configuration Script:** Execute the provided script from within the `superconducting`/`nv_center`/`quantum_dots` directory:
 
     ```bash
     setup-qualibrate-config
@@ -98,7 +98,8 @@ The QUAlibrate framework needs some initial configuration to know where to find 
     - `storage location`: The root directory where measurement data will be saved.  
       Default: `data/{project_name}` relative to the current directory.
     - `calibration library folder`: The path to the directory containing calibration nodes/graphs.  
-      Default: `./calibrations` relative to the current directory.
+      Default: `./calibrations` relative to the current directory.  
+      For `quantum_dots`, enter `./calibrations/loss_divincenzo` instead: QUAlibrate does not search subfolders, so the default shows no nodes.
     - `QUAM state path`: The location where the QUAM state file (containing system parameters, connectivity, etc.) is stored.  
       Default: `./quam_state` relative to the current directory.
 
