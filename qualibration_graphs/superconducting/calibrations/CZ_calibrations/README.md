@@ -420,7 +420,7 @@ The flux-pulse shape is a real fidelity lever — a smoother or net-zero wavefor
 | `GaussianFilteredSymmetricBipolarPulse` | Symmetric bipolar square, Gaussian-filtered, net-zero                                                             |
 | `SNZPulse`                              | Sudden net-zero ([Negîrneac et al., _Phys. Rev. Lett._ **126**, 220502 (2021)](https://arxiv.org/abs/2008.07411)) |
 
-The default populate in this folder currently attaches three of them as CZ macros: `cz_unipolar` (`SquarePulse`), `cz_flattop` (`FlatTopGaussianPulse`), `cz_bipolar` (`CosineBipolarPulse`). The others can be hung on a `CZGate` the same way. Every node that plays a CZ takes the shape from its `operation` parameter. Nodes 33a, 33b, 34a, 34b and 40 also accept `cz_SNZ` for an `SNZPulse` macro.
+The default populate in this folder currently attaches three of them as CZ macros: `cz_unipolar` (`SquarePulse`), `cz_flattop` (`FlatTopGaussianPulse`), `cz_bipolar` (`CosineBipolarPulse`). The others can be hung on a `CZGate` the same way. Every node that plays a CZ takes the shape from its `operation` parameter.
 
 ---
 
