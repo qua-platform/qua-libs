@@ -104,6 +104,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
             f"05c supports a single multiplexed sensor batch, but the selected sensors {sensors.get_names()} form "
             f"{len(sensor_batches)} batches. Run the node separately for sensors that cannot be measured simultaneously."
         )
+    multiplexed_sensors = sensor_batches[0]
 
     # Register the sweep axes to be added to the dataset when fetching data.
     node.namespace["sweep_axes"] = {
@@ -136,60 +137,58 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
         x = declare(fixed)
         progress = declare(int)
 
-        # Single multiplexed sensor batch (enforced above).
-        for multiplexed_sensors in sensor_batches:
-            # This defines the TOTAL HOLD DURATION on each pixel, INCLUDING the readout time.
-            # So the duration for each pixel becomes opx_hold_duration + longest readout time in this batch.
-            pixel_hold_duration = node.parameters.opx_hold_duration + max(
-                s.readout_resonator.operations["readout"].length for s in multiplexed_sensors.values()
-            )
-            initial_x_value = float(opx_array[0])
+        # This defines the TOTAL HOLD DURATION on each pixel, INCLUDING the readout time.
+        # So the duration for each pixel becomes opx_hold_duration + longest readout time in this batch.
+        pixel_hold_duration = node.parameters.opx_hold_duration + max(
+            s.readout_resonator.operations["readout"].length for s in multiplexed_sensors.values()
+        )
+        initial_x_value = float(opx_array[0])
 
-            # ── OUTER LOOP: step through slow-axis DAC values ───────────────────────
-            with for_(y_idxs, 0, y_idxs < len(dac_array), y_idxs + 1):
+        # ── OUTER LOOP: step through slow-axis DAC values ───────────────────────
+        with for_(y_idxs, 0, y_idxs < len(dac_array), y_idxs + 1):
 
-                # The host applies the next DAC value while the OPX is paused at the start of each line.
-                # Skip the pause during simulation, otherwise the simulator would hang indefinitely.
-                if not node.parameters.simulate:
-                    pause()
+            # The host applies the next DAC value while the OPX is paused at the start of each line.
+            # Skip the pause during simulation, otherwise the simulator would hang indefinitely.
+            if not node.parameters.simulate:
+                pause()
 
-                # ── MIDDLE LOOP: average over shots ───────────────────────
-                with for_(n, 0, n < node.parameters.num_shots, n + 1):
-                    assign(progress, y_idxs * node.parameters.num_shots + n)
-                    save(progress, n_st)
+            # ── MIDDLE LOOP: average over shots ───────────────────────
+            with for_(n, 0, n < node.parameters.num_shots, n + 1):
+                assign(progress, y_idxs * node.parameters.num_shots + n)
+                save(progress, n_st)
 
-                    align()  # Start with a global align
+                align()  # Start with a global align
 
-                    # Optionally move to the first fast-axis point and allow the electrostatics to settle.
-                    if node.parameters.per_line_wait > 0:
-                        seq.step_to_voltages(
-                            {opx_axis_name: initial_x_value},
-                            duration=node.parameters.per_line_wait,
-                            ramp_duration=node.parameters.opx_ramp_duration,
-                        )
-                        for i, s in multiplexed_sensors.items():
-                            rr = s.readout_resonator
-                            rr.wait((node.parameters.per_line_wait + node.parameters.opx_ramp_duration) // 4)
+                # Optionally move to the first fast-axis point and allow the electrostatics to settle.
+                if node.parameters.per_line_wait > 0:
+                    seq.step_to_voltages(
+                        {opx_axis_name: initial_x_value},
+                        duration=node.parameters.per_line_wait,
+                        ramp_duration=node.parameters.opx_ramp_duration,
+                    )
+                    for i, s in multiplexed_sensors.items():
+                        rr = s.readout_resonator
+                        rr.wait((node.parameters.per_line_wait + node.parameters.opx_ramp_duration) // 4)
 
-                    # ── INNER LOOP: sweep the fast OPX axis ────────────────
-                    with for_(*from_array(x, opx_array)):
-                        seq.ramp_to_voltages(
-                            {opx_axis_name: x},
-                            duration=pixel_hold_duration,
-                            ramp_duration=node.parameters.opx_ramp_duration,
-                        )
-                        for i, s in multiplexed_sensors.items():
-                            rr = s.readout_resonator
-                            rr.wait((node.parameters.opx_ramp_duration + node.parameters.opx_hold_duration) // 4)
-                            rr.measure("readout", qua_vars=(I[i], Q[i]))
-                            save(I[i], I_st[i])
-                            save(Q[i], Q_st[i])
-                        align()
-                    if node.parameters.per_line_compensation:
-                        seq.apply_compensation_pulse(
-                            go_to_zero=True, return_to_zero=True, max_voltage=node.parameters.max_compensation_voltage
-                        )
-                    seq.ramp_to_zero()
+                # ── INNER LOOP: sweep the fast OPX axis ────────────────
+                with for_(*from_array(x, opx_array)):
+                    seq.ramp_to_voltages(
+                        {opx_axis_name: x},
+                        duration=pixel_hold_duration,
+                        ramp_duration=node.parameters.opx_ramp_duration,
+                    )
+                    for i, s in multiplexed_sensors.items():
+                        rr = s.readout_resonator
+                        rr.wait((node.parameters.opx_ramp_duration + node.parameters.opx_hold_duration) // 4)
+                        rr.measure("readout", qua_vars=(I[i], Q[i]))
+                        save(I[i], I_st[i])
+                        save(Q[i], Q_st[i])
+                    align()
+                if node.parameters.per_line_compensation:
+                    seq.apply_compensation_pulse(
+                        go_to_zero=True, return_to_zero=True, max_voltage=node.parameters.max_compensation_voltage
+                    )
+                seq.ramp_to_zero()
 
         # ── Post-processing on the OPX before data reaches the PC ─────────
         with stream_processing():
