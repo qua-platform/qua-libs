@@ -57,7 +57,7 @@ and a Qualibrate node's `Parameters` usage. `CustomStateMacro` auto-generates th
 ```python
 selected_macros = {
     # initialize_macro_name: HeraldedInitializeMacro,
-    # measure_macro_name: MeasureMacro,
+    # measure_macro_name: YourMeasureMacro,
 }
 
 class MacroParameters(
@@ -208,6 +208,12 @@ The same idea applies to measure macros.
 ## Where To Start
 
 - `initialize_macros.py`: edit this when you want to customize how the system
-  is prepared before an experiment.
+  is prepared before an experiment. `BalancedRoundTripInitializeMacro` and
+  `HeraldedInitializeMacro` are complete examples; `InitializeMacro` is a
+  template.
 - `measure_macros.py`: edit this when you want to customize the readout flow or
-  expose readout-specific parameters.
+  expose readout-specific parameters. `MeasureMacro` is a template.
+
+The templates' `apply()` raises `NotImplementedError` until you implement it.
+Do not add a template to `selected_macros` as is: it would replace the working
+default macro from `quam-builder` on every wired `QuantumDotPair`.

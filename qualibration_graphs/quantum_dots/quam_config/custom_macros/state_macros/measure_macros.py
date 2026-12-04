@@ -17,9 +17,10 @@ Use the same pattern as in ``initialize_macros.py``:
    If the duration cannot be known ahead of time, returning ``None`` is fine.
 5. Keep duration fields in clock cycles (1 cycle = 4 ns), as in ``quam-builder``.
 
-This file currently contains a minimal placeholder measure macro. Replace
-or extend it when your lab needs custom readout behaviour beyond the
-default measure macro provided by ``quam-builder``.
+This file currently contains only a template measure macro whose ``apply()``
+raises ``NotImplementedError``. Implement it when your lab needs custom
+readout behaviour beyond the default measure macro provided by
+``quam-builder``; until then, leave it out of ``selected_macros``.
 """
 
 from quam_builder.architecture.quantum_dots import CustomStateMacro
@@ -36,14 +37,19 @@ __all__ = [
 
 @quam_dataclass
 class MeasureMacro(CustomStateMacro):
-    """Minimal example measure macro."""
+    """Template for a custom measure macro.
+
+    ``apply()`` is not implemented: fill it in before adding this class to
+    ``selected_macros`` in ``my_macros.py``. Wiring it unchanged would replace
+    the working default measure macro, so ``apply()`` raises instead.
+    """
 
     measure_macro_point_duration: int = 250
     """Example hold duration for a custom measure point, in clock cycles."""
 
     @property
     def inferred_duration(self) -> float | None:
-        return 0
+        return None
 
     def apply(
         self,
@@ -51,4 +57,4 @@ class MeasureMacro(CustomStateMacro):
     ):
         owner = self.owner
         params = self.resolve_params(**kwargs)
-        pass
+        raise NotImplementedError("MeasureMacro is a template: implement apply() before wiring it in my_macros.py.")

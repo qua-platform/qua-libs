@@ -32,19 +32,18 @@ from quam_builder.architecture.quantum_dots.operations.names import SingleQubitM
 
 from qualibrate.core.parameters import RunnableParameters
 from quam_config import Quam
-from quam_config.custom_macros.state_macros import (
-    HeraldedInitializeMacro,
-    MeasureMacro,
-)
+from quam_config.custom_macros.state_macros import HeraldedInitializeMacro
 
 # Extract the name from the list of default macro names
 initialize_macro_name = SingleQubitMacroName.INITIALIZE
 measure_macro_name = SingleQubitMacroName.MEASURE
 
 # If you want to wire the macros in, un-comment the dictionary entries here.
+# Only fully implemented macros belong here: InitializeMacro and MeasureMacro in
+# custom_macros/state_macros are templates whose apply() raises until you implement it.
 selected_macros = {
     # initialize_macro_name : HeraldedInitializeMacro,
-    # measure_macro_name : MeasureMacro,
+    # measure_macro_name : YourMeasureMacro,
 }
 
 __all__ = ["MacroParameters"]

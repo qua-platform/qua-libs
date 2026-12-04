@@ -102,7 +102,7 @@ After defining custom macros, wire them into the QUAM state so that your calibra
 - Open `my_macros.py`.
 - Import the desired macro classes from `quam_config.custom_macros.state_macros`.
 - Edit `selected_macros` to register the macros you want to enable. The file may use commented example entries as a convenient starting point, but you are free to add your own macro classes there as well.
-- Note that `selected_macros` ships empty, so nothing is wired until you uncomment the example entries or add your own.
+- Note that `selected_macros` ships empty, so nothing is wired until you uncomment the example entries or add your own. Only add fully implemented macros: `InitializeMacro` and `MeasureMacro` are templates whose `apply()` raises `NotImplementedError` until you implement it.
 - Choose which `QuantumDotPair` objects should receive the custom macros by editing `dot_pairs`, a list of pair names. It defaults to `machine.quantum_dot_pairs.keys()`, which updates all pairs; replace it with a list of names to update only a subset.
 - Run the script: Execute `python my_macros.py`. This loads the machine, applies the `wire_machine_macros(...)` overrides to the selected `QuantumDotPair` instances, and saves the updated QUAM state.
 

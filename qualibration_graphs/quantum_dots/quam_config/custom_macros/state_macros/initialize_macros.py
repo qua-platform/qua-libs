@@ -48,11 +48,12 @@ __all__ = [
 
 @quam_dataclass
 class InitializeMacro(CustomStateMacro):
-    """Minimal example initialize macro.
+    """Template for a custom initialize macro.
 
-    This class is intentionally simple. Use it as a starting point if you
-    want to replace the provided balanced or heralded examples with your
-    own initialize behaviour.
+    Use it as a starting point if you want to replace the provided balanced
+    or heralded examples with your own initialize behaviour. ``apply()`` is
+    not implemented and raises until you fill it in, so wiring this class
+    unchanged fails loudly instead of silently skipping initialization.
     """
 
     initialize_macro_point_duration: int = 250
@@ -60,7 +61,7 @@ class InitializeMacro(CustomStateMacro):
 
     @property
     def inferred_duration(self) -> float | None:
-        return 0
+        return None
 
     def apply(
         self,
@@ -69,7 +70,7 @@ class InitializeMacro(CustomStateMacro):
         owner = self.owner
         params = self.resolve_params(**kwargs)
         initialize_macro_point_duration = params["initialize_macro_point_duration"]
-        pass
+        raise NotImplementedError("InitializeMacro is a template: implement apply() before wiring it in my_macros.py.")
 
 
 ##########################################
