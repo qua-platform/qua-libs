@@ -31,19 +31,35 @@ Example:
 ```python
 @quam_dataclass
 class MyInitializeMacro(CustomStateMacro):
-    ramp_duration: int = 50  # clock cycles
-    hold_duration: int = 100  # clock cycles
+    initialize_macro_ramp_duration: int = 50  # clock cycles
+    initialize_macro_hold_duration: int = 100  # clock cycles
 
     @property
     def inferred_duration(self) -> float | None:
-        return (self.ramp_duration + self.hold_duration) * 4e-9
+        return (self.initialize_macro_ramp_duration + self.initialize_macro_hold_duration) * 4e-9
 
     def apply(self, **kwargs):
         params = self.resolve_params(**kwargs)
-        ramp = params["ramp_duration"]
-        hold = params["hold_duration"]
+        ramp = params["initialize_macro_ramp_duration"]
+        hold = params["initialize_macro_hold_duration"]
         ...
 ```
+
+## Naming Macro Fields
+
+Prefix every field with the macro type, e.g. `initialize_macro_ramp_duration`
+or `measure_macro_point_duration`, never a bare `ramp_duration`.
+
+When a node runs, every node parameter whose name matches a field of a wired
+macro is written onto that macro for the duration of the run and reverted
+afterwards (see `change_macro_tracked` in
+`calibration_utils/common_utils/macro_updates.py`). This is how the fields
+exposed through `MacroParameters` reach the macro. A bare name can also match
+a node's own, unrelated parameter: for example, 05d defines its own
+`ramp_duration`, which would silently replace a macro's `ramp_duration` on
+every 05d run, in different units. Prefixed names avoid this, and
+also keep two selected macros from exposing the same field name in
+`MacroParameters`.
 
 ## What `Parameters` Means
 
@@ -109,8 +125,8 @@ centralize the attributes logic.
 
 ```python
 params = self.resolve_params(**kwargs)
-ramp = params["ramp_duration"]
-hold = params["hold_duration"]
+ramp = params["initialize_macro_ramp_duration"]
+hold = params["initialize_macro_hold_duration"]
 ```
 
 Example:
@@ -118,30 +134,30 @@ Example:
 ```python
 @quam_dataclass
 class MyInitializeMacro(CustomStateMacro):
-    ramp_duration: int = 50  # clock cycles
-    hold_duration: int = 100  # clock cycles
+    initialize_macro_ramp_duration: int = 50  # clock cycles
+    initialize_macro_hold_duration: int = 100  # clock cycles
 
     @property
     def inferred_duration(self) -> float | None:
-        return (self.ramp_duration + self.hold_duration) * 4e-9
+        return (self.initialize_macro_ramp_duration + self.initialize_macro_hold_duration) * 4e-9
 
     def apply(self, **kwargs):
         params = self.resolve_params(**kwargs)
-        ramp = params["ramp_duration"]
-        hold = params["hold_duration"]
+        ramp = params["initialize_macro_ramp_duration"]
+        hold = params["initialize_macro_hold_duration"]
         ...
 ```
 
 Calling:
 
 ```python
-my_macro.apply(ramp_duration=800)
+my_macro.apply(initialize_macro_ramp_duration=800)
 ```
 
 will use:
 
-- `ramp_duration = 800`
-- `hold_duration = self.hold_duration`
+- `initialize_macro_ramp_duration = 800`
+- `initialize_macro_hold_duration = self.initialize_macro_hold_duration`
 
 ### Pattern 2: explicit arguments without `resolve_params(...)`
 
@@ -150,21 +166,21 @@ The same behavior can be written out directly:
 ```python
 @quam_dataclass
 class MyInitializeMacro(CustomStateMacro):
-    ramp_duration: int = 50  # clock cycles
-    hold_duration: int = 100  # clock cycles
+    initialize_macro_ramp_duration: int = 50  # clock cycles
+    initialize_macro_hold_duration: int = 100  # clock cycles
 
     @property
     def inferred_duration(self) -> float | None:
-        return (self.ramp_duration + self.hold_duration) * 4e-9
+        return (self.initialize_macro_ramp_duration + self.initialize_macro_hold_duration) * 4e-9
 
     def apply(
         self,
-        ramp_duration: int | None = None,
-        hold_duration: int | None = None,
+        initialize_macro_ramp_duration: int | None = None,
+        initialize_macro_hold_duration: int | None = None,
         **kwargs,
     ):
-        ramp = self.ramp_duration if ramp_duration is None else ramp_duration
-        hold = self.hold_duration if hold_duration is None else hold_duration
+        ramp = self.initialize_macro_ramp_duration if initialize_macro_ramp_duration is None else initialize_macro_ramp_duration
+        hold = self.initialize_macro_hold_duration if initialize_macro_hold_duration is None else initialize_macro_hold_duration
         ...
 ```
 
