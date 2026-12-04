@@ -93,6 +93,7 @@ If the default initialize or measure behaviour does not match your desired pulse
 
 - Edit `custom_macros/state_macros/initialize_macros.py` or `custom_macros/state_macros/measure_macros.py` to add your own custom macro to the macro library.
 - Declare configurable fields directly on the macro dataclass, which should inherit from `CustomStateMacro`. `CustomStateMacro.Parameters` will derive the node-facing parameter model from those fields automatically.
+- To use a macro that `quam-builder` already provides on specific `QuantumDotPair` instances, inherit from `CustomStateMacro` and the `quam-builder` macro, without writing `apply()`. `MeasurePSB` in `measure_macros.py` is an example that reuses `MeasurePSBPairMacro`; see the [state macros README](custom_macros/state_macros/README.md#reusing-a-quam-builder-macro-as-a-custom-macro).
 - Keep in mind that these **state** macros are wired at the `QuantumDotPair` level. This means a single pair-level custom macro will be used underneath calls such as `qubit.initialize()`, `qubit_pair.initialize()`, and `dot_pair.initialize()`.
 
 ### 6️⃣ (Optional) Select and Wire Custom Macros (using `my_macros.py`)
@@ -112,6 +113,7 @@ If your custom macros accept configurable arguments, you should expose matching 
 
 - Put the configurable fields directly on the macro dataclass.
 - Keep `MacroParameters` in `my_macros.py` mixed from the auto-generated `Parameters` models of whichever macros are listed in `selected_macros`.
+- Use plain types (`int`, `float`, `str`, ...) for these fields. If a selected macro has an incompatible type, `my_macros.py` leaves that macro out of `MacroParameters` and prints a warning; the macro is still wired and runs normally. This is expected for `MeasurePSB`.
 - In the relevant node `parameters.py` files, mix in `MacroParameters` so the node can supply runtime overrides to the wired macros.
 - Keep these node parameters aligned with the fields used by your custom macros so that node-level overrides remain modular and easy to maintain.
 

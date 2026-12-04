@@ -17,13 +17,19 @@ Use the same pattern as in ``initialize_macros.py``:
    If the duration cannot be known ahead of time, returning ``None`` is fine.
 5. Keep duration fields in clock cycles (1 cycle = 4 ns), as in ``quam-builder``.
 
-This file currently contains only a template measure macro whose ``apply()``
-raises ``NotImplementedError``. Implement it when your lab needs custom
-readout behaviour beyond the default measure macro provided by
-``quam-builder``; until then, leave it out of ``selected_macros``.
+This file contains two measure macros:
+
+- ``MeasurePSB`` is a complete example of reusing a ``quam-builder`` default
+  macro as a custom macro, so that you can wire it onto specific
+  ``QuantumDotPair`` instances in your QUAM state. It needs no code of its own.
+- ``MeasureMacro`` is a template whose ``apply()`` raises
+  ``NotImplementedError``. Implement it when your lab needs custom readout
+  behaviour beyond the measure macros provided by ``quam-builder``; until
+  then, leave it out of ``selected_macros``.
 """
 
 from quam_builder.architecture.quantum_dots import CustomStateMacro
+from quam_builder.architecture.quantum_dots.operations import MeasurePSBPairMacro
 from quam.core import quam_dataclass
 
 __all__ = [
@@ -34,6 +40,36 @@ __all__ = [
 ##### Example Measure #####
 ###########################
 
+@quam_dataclass
+class MeasurePSB(CustomStateMacro, MeasurePSBPairMacro):
+    """Example: reuse a ``quam-builder`` default macro as a custom macro.
+
+    ``MeasurePSBPairMacro`` is the PSB measure macro from ``quam-builder``.
+    Inheriting from both it and ``CustomStateMacro`` gives a custom macro that
+    behaves exactly like the default one: it has the same fields (``point``,
+    ``buffer_duration``, ``ramp_duration``), the same ``apply()`` and the same
+    ``inferred_duration``. The class body can stay empty.
+
+    Use this pattern when a macro from ``quam-builder`` already does what you
+    want, but you want to choose which ``QuantumDotPair`` instances use it,
+    for example to use plain PSB readout on some pairs of a machine wired with
+    a different measure macro. To do so:
+
+    1. Add it to ``selected_macros`` in ``my_macros.py`` under the measure
+       macro name.
+    2. Set ``dot_pairs`` in ``my_macros.py`` to the pairs that should use it.
+    3. Run ``my_macros.py``. Only those pairs are changed in the saved
+       QUAM state.
+
+    The same pattern works for any other ``quam-builder`` state macro: list
+    ``CustomStateMacro`` first, then the default macro class.
+
+    Some macros contain parameters that are incompatible with Qualibrate. 
+    When this macro is in ``selected_macros``, ``my_macros.py``
+    therefore leaves it out of ``MacroParameters`` and prints a warning. The
+    macro is still wired and runs normally, but none of its fields are
+    exposed as node parameters through ``MacroParameters``.
+    """
 
 @quam_dataclass
 class MeasureMacro(CustomStateMacro):
