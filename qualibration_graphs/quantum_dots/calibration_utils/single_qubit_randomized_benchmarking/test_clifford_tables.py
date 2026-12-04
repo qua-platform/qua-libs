@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 from scipy.optimize import brentq
 
-from clifford_tables import (
+from calibration_utils.single_qubit_randomized_benchmarking.clifford_tables import (
     CAYLEY,
     INVERSES,
     NUM_CLIFFORDS,
