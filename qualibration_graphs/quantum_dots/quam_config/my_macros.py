@@ -27,12 +27,16 @@ use it automatically.
 # %%     Imports ########
 #########################
 
+import warnings
+from pydantic.errors import PydanticSchemaGenerationError
+
 from quam_builder.architecture.quantum_dots.macro_engine import wire_machine_macros
 from quam_builder.architecture.quantum_dots.operations.names import SingleQubitMacroName
 
 from qualibrate.core.parameters import RunnableParameters
 from quam_config import Quam
 from quam_config.custom_macros.state_macros import HeraldedInitializeMacro
+from quam_config.custom_macros.state_macros.measure_macros import MeasurePSB
 
 # Extract the name from the list of default macro names
 initialize_macro_name = SingleQubitMacroName.INITIALIZE
@@ -43,16 +47,21 @@ measure_macro_name = SingleQubitMacroName.MEASURE
 # custom_macros/state_macros are templates whose apply() raises until you implement it.
 selected_macros = {
     # initialize_macro_name : HeraldedInitializeMacro,
+    # measure_macro_name: MeasurePSB,
     # measure_macro_name : YourMeasureMacro,
 }
 
 __all__ = ["MacroParameters"]
 
+macro_parameters = []
+for macro in selected_macros.values():
+    try:
+        macro_parameters.append(macro.Parameters)
+    except PydanticSchemaGenerationError:
+        warnings.warn(f"{macro.__name__} has a field that cannot be a node parameter, so none of its fields are exposed.")
 
-class MacroParameters(
-    RunnableParameters,
-    *(macro.Parameters for macro in selected_macros.values()),
-):
+
+class MacroParameters(RunnableParameters, *macro_parameters):
     """Expose the active macro fields to Qualibrate nodes."""
 
     pass

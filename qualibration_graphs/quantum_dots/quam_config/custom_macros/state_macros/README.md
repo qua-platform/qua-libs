@@ -73,13 +73,19 @@ and a Qualibrate node's `Parameters` usage. `CustomStateMacro` auto-generates th
 ```python
 selected_macros = {
     # initialize_macro_name: HeraldedInitializeMacro,
+    # measure_macro_name: MeasurePSB,
     # measure_macro_name: YourMeasureMacro,
 }
 
-class MacroParameters(
-    RunnableParameters,
-    *(macro.Parameters for macro in selected_macros.values()),
-):
+macro_parameters = []
+for macro in selected_macros.values():
+    try:
+        macro_parameters.append(macro.Parameters)
+    except PydanticSchemaGenerationError:
+        warnings.warn(f"{macro.__name__} has a field that cannot be a node parameter, so none of its fields are exposed.")
+
+
+class MacroParameters(RunnableParameters, *macro_parameters):
     pass
 ```
 
@@ -88,6 +94,34 @@ can be exposed
 in a node's `parameters.py` files without manually creating a separate
 parameters class. If a macro is not listed in `selected_macros`, its
 parameter fields are not mixed into `MacroParameters`.
+
+Some macros contain attribute types that are incompatible with Qualibrate. 
+`my_macros.py` then skips that macro when building `MacroParameters` and prints a warning. The macro is still wired and runs normally; only its node parameters are missing.
+
+## Reusing a `quam-builder` Macro as a Custom Macro
+
+You do not always need to write `apply()` yourself. If a macro from
+`quam-builder` already does what you want, inherit from both
+`CustomStateMacro` and that macro, with `CustomStateMacro` first.
+`MeasurePSB` in `measure_macros.py` does this with `MeasurePSBPairMacro`:
+
+```python
+@quam_dataclass
+class MeasurePSB(CustomStateMacro, MeasurePSBPairMacro):
+    pass
+```
+
+`MeasurePSB` behaves exactly like `MeasurePSBPairMacro`: same fields, same
+`apply()`, same `inferred_duration`. Making it a custom macro lets you
+choose which `QuantumDotPair` instances in your QUAM state use it, for example
+plain PSB readout on some pairs of a machine wired with a different measure
+macro:
+
+1. Add `measure_macro_name: MeasurePSB` to `selected_macros` in
+   `my_macros.py`.
+2. Set `dot_pairs` in `my_macros.py` to the pairs that should use it.
+3. Run `python my_macros.py`. Only those pairs are changed in the saved QUAM
+   state.
 
 ## What `resolve_params(...)` Does
 
@@ -228,7 +262,8 @@ The same idea applies to measure macros.
   `HeraldedInitializeMacro` are complete examples; `InitializeMacro` is a
   template.
 - `measure_macros.py`: edit this when you want to customize the readout flow or
-  expose readout-specific parameters. `MeasureMacro` is a template.
+  expose readout-specific parameters. `MeasurePSB` is a complete example of
+  reusing a `quam-builder` macro; `MeasureMacro` is a template.
 
 The templates' `apply()` raises `NotImplementedError` until you implement it.
 Do not add a template to `selected_macros` as is: it would replace the working
