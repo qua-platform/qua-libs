@@ -24,7 +24,7 @@ See the [QUAlibrate Documentation](https://qua-platform.github.io/qualibrate/) f
 
 ## Prerequisites
 
-- **Python:** Version 3.9 to 3.12 is supported.
+- **Python:** Version 3.10 to 3.12 is supported.
 - **Python Virtual Environment:** Strongly recommended to avoid dependency conflicts.
   You can create one using:
 
@@ -144,11 +144,12 @@ The scripts within the `calibrations` directory are the building blocks for auto
 Each script typically performs a specific measurement (e.g., Resonator Spectroscopy, Rabi Oscillations, T1 measurement).
 They are designed to be run via the QUAlibrate framework, either individually or as part of a larger calibration sequence (graph), but can also be executed as a standalone script from your favorite Python IDE (e.g. PyCharm, VScode...).
 
-Refer to the [calibrations/README.md](superconducting/calibrations/README.md) for detailed information on the structure and conventions used for these nodes.
+Refer to the [superconducting calibrations/README.md](superconducting/calibrations/README.md) for detailed information on the structure and conventions used for these nodes.
+For quantum dots, the nodes are in `quantum_dots/calibrations/loss_divincenzo/`; see the [quantum dots README](quantum_dots/README.md).
 
 ## Project Structure
 
-The library is organized into the directories for the qubit modality, superconcducting or NV centers. Each follows the directory style (example superconducting):
+The library is organized into the directories for the qubit modality: superconducting, NV centers or quantum dots. Each follows the directory style (example superconducting):
 
 ```
 superconducting/
