@@ -13,7 +13,7 @@ classifiers = [
 dependencies = [
     "quam>=0.4.0",
     "qualang-tools>=0.22.0",
-    "qualibrate>=1.0.2",
+    "qualibrate>=2.0.0",
     "qm-qua>=1.3.0a1",
     "quam-builder@git+https://github.com/qua-platform/quam-builder.git@v0.8.0",
     "qualibration-libs@git+https://github.com/qua-platform/qualibration-libs.git@v0.3.3",
