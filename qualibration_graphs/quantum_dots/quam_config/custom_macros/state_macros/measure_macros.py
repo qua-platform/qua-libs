@@ -40,6 +40,7 @@ __all__ = [
 ##### Example Measure #####
 ###########################
 
+
 @quam_dataclass
 class MeasurePSB(CustomStateMacro, MeasurePSBPairMacro):
     """Example: reuse a ``quam-builder`` default macro as a custom macro.
@@ -64,12 +65,13 @@ class MeasurePSB(CustomStateMacro, MeasurePSBPairMacro):
     The same pattern works for any other ``quam-builder`` state macro: list
     ``CustomStateMacro`` first, then the default macro class.
 
-    Some macros contain parameters that are incompatible with Qualibrate. 
+    Some macros contain parameters that are incompatible with Qualibrate.
     When this macro is in ``selected_macros``, ``my_macros.py``
     therefore leaves it out of ``MacroParameters`` and prints a warning. The
     macro is still wired and runs normally, but none of its fields are
     exposed as node parameters through ``MacroParameters``.
     """
+
 
 @quam_dataclass
 class MeasureMacro(CustomStateMacro):

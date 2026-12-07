@@ -26,7 +26,6 @@ from calibration_utils.psb_search_sweep_detuning import (
 from qualibration_libs.runtime import simulate_and_plot
 from qualibration_libs.data import XarrayDataFetcher
 
-
 # %% {Node initialization}
 description = """
 PAULI SPIN BLOCKADE SEARCH — Sweep detuning (OPX)

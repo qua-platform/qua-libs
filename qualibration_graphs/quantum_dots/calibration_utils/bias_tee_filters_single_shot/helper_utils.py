@@ -6,7 +6,6 @@ from qualibrate.core.parameters import RunnableParameters
 from quam_builder.architecture.quantum_dots.qpu import BaseQuamQD
 from quam.components import Channel
 
-
 __all__ = ["get_elements"]
 
 

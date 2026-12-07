@@ -27,7 +27,6 @@ from qualibration_libs.data import XarrayDataFetcher
 from qualibration_libs.parameters.experiment import get_qubits
 from calibration_utils.common_utils.macro_updates import change_macro_tracked, revert_all_tracked_changes
 
-
 # %% {Node initialization}
 description = """
 SINGLE QUBIT RANDOMIZED BENCHMARKING (PPU-optimized)

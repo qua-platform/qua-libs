@@ -3,7 +3,6 @@ from typing import Sequence
 
 from qualibrate.core import QualibrationNode
 
-
 __all__ = [
     "get_voltage_arrays",
     "validate_opx_limit",

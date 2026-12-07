@@ -31,7 +31,6 @@ from calibration_utils.common_utils.macro_updates import revert_all_tracked_chan
 from qualibration_libs.runtime import simulate_and_plot
 from qualibration_libs.data import XarrayDataFetcher
 
-
 # %% {Node initialization}
 description = """
 PAULI SPIN BLOCKADE SEARCH — Fixed detuning, sweep readout length (OPX)

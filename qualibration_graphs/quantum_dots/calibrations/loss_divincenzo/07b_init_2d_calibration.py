@@ -178,7 +178,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                         align()
 
                         # Thresholded PSB readout → averaged state probability
-                        (i, q, s) = dot_pair.measure(return_iq=True)
+                        i, q, s = dot_pair.measure(return_iq=True)
                         assign(state[j], Cast.to_int(s))
                         save(state[j], state_st[j])
                         save(i, I_st[j])

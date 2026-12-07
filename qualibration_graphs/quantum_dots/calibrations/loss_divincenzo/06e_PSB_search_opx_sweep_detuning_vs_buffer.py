@@ -29,7 +29,6 @@ from calibration_utils.psb_search_sweep_detuning_vs_buffer import (
     extract_vgs_id,
 )
 
-
 # %% {Node initialization}
 description = """
 PAULI SPIN BLOCKADE SEARCH — Sweep detuning vs buffer duration (OPX)

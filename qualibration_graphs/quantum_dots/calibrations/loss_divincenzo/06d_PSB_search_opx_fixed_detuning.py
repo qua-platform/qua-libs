@@ -28,7 +28,6 @@ from qualibration_libs.data import XarrayDataFetcher
 from qualibration_libs.runtime import simulate_and_plot
 from calibration_utils.common_utils.macro_updates import change_macro_tracked, revert_all_tracked_changes
 
-
 # %% {Node initialization}
 description = """
 PAULI SPIN BLOCKADE SEARCH - Fixed detuning, labeled two-state readout (OPX)

@@ -25,7 +25,6 @@ from calibration_utils.init_ramp_rate.helper_utils import check_macro_attr, vali
 from qualibration_libs.runtime import simulate_and_plot
 from qualibration_libs.data import XarrayDataFetcher
 
-
 # %% {Node initialization}
 description = """
         INITIALIZATION RAMP-DURATION CALIBRATION
@@ -150,7 +149,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                     align()
 
                     # Thresholded PSB readout → averaged state probability
-                    (i, q, s) = dot_pair.measure(return_iq=True)
+                    i, q, s = dot_pair.measure(return_iq=True)
                     assign(state[j], Cast.to_int(s))
                     save(state[j], state_st[j])
                     save(i, I_st[j])

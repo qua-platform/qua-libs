@@ -189,7 +189,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
 
                     # Thresholded PSB readout → averaged state probability
                     # Also capture the unthresholded I and Q components.
-                    (i_comp, q_comp, s) = qubit.measure(return_iq=True)
+                    i_comp, q_comp, s = qubit.measure(return_iq=True)
                     assign(state[i], Cast.to_int(s))
                     save(state[i], state_st[i])
                     save(i_comp, i_st[i])

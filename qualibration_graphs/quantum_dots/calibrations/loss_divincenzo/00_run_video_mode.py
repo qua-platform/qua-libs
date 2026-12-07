@@ -8,7 +8,6 @@ from calibration_utils.run_video_mode import (
     get_quam_state_path,
 )
 
-
 description = """
         RUN VIDEO MODE — INTERACTIVE CHARGE STABILITY SCANNING
 

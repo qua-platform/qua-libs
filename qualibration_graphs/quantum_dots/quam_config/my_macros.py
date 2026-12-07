@@ -58,7 +58,9 @@ for macro in selected_macros.values():
     try:
         macro_parameters.append(macro.Parameters)
     except PydanticSchemaGenerationError:
-        warnings.warn(f"{macro.__name__} has a field that cannot be a node parameter, so none of its fields are exposed.")
+        warnings.warn(
+            f"{macro.__name__} has a field that cannot be a node parameter, so none of its fields are exposed."
+        )
 
 
 class MacroParameters(RunnableParameters, *macro_parameters):
