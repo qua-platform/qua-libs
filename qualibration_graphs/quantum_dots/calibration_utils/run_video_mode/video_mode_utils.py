@@ -149,8 +149,8 @@ def launch_video_mode(
 
     if y_axis_name is not None and (y_span is not None or y_points is not None):
         y_sweepaxis = data_acquirer.find_sweepaxis(y_axis_name, mode=y_mode)
-        y_sweepaxis.span = y_span if y_span is not None else find_default(x_mode)[1]
-        y_sweepaxis.points = y_points if y_points is not None else find_default(x_mode)[0]
+        y_sweepaxis.span = y_span if y_span is not None else find_default(y_mode)[1]
+        y_sweepaxis.points = y_points if y_points is not None else find_default(y_mode)[0]
 
     virtual_gates_component = VirtualLayerEditor(gateset=virtual_gate_set, component_id="Virtual_Gates", dc_set=dc_set)
 
