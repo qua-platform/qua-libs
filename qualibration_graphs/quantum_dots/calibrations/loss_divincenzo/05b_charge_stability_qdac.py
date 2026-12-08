@@ -245,20 +245,26 @@ def simulate_qua_program(node: QualibrationNode[Parameters, Quam]):
 @node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.simulate)
 def execute_qua_program(node: QualibrationNode[Parameters, Quam]):
     """Connect to the OPX, execute the QUA program, and fetch raw I/Q into ``ds_raw``."""
-    qmm = node.machine.connect(skip_dacs=False)
-
-    vgs_id = node.namespace["axes_names"]["gate_set_id"]
-    virtual_dc_set = node.machine.virtual_dc_sets[vgs_id]
-
-    # Store the initial physical DC voltages before applying scan offsets.
-    initial_dc_voltages = {
-        name: virtual_dc_set.get_voltage(name, requery=True)
-        for name in virtual_dc_set.channels
-    }
-
-    active_dc_lists = []
-
+    
+    # Validate trigger configuration before connecting to hardware.
+    add_qdac_trigger_element(
+        node.machine.generate_config(),
+        node.parameters,
+    )
+    
     try:
+        qmm = node.machine.connect(skip_dacs=False)
+    
+        vgs_id = node.namespace["axes_names"]["gate_set_id"]
+        virtual_dc_set = node.machine.virtual_dc_sets[vgs_id]
+    
+        # Store the initial physical DC voltages before applying scan offsets.
+        initial_dc_voltages = {
+            name: virtual_dc_set.get_voltage(name, requery=True)
+            for name in virtual_dc_set.channels
+        }
+    
+        active_dc_lists = []
         # Set the requested DC offsets.
         voltages_to_set = {
             node.namespace["axes_names"]["x_axis"]: node.parameters.x_offset if node.parameters.x_from_qdac else None,

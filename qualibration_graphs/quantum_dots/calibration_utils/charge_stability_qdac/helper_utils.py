@@ -194,13 +194,42 @@ def add_qdac_trigger_element(config, parameters):
     if not ports or len(ports) != len(set(ports)):
         raise ValueError("QDAC trigger ports must be non-empty and unique.")
 
-    # Select the controller or FEM
-    controller_config = config["controllers"][controller]
+    # Validate the controller and FEM configuration
+    controllers = config["controllers"]
 
-    if fem is None:
-        port_config = controller_config
-    else:
+    if controller not in controllers:
+        raise ValueError(
+            f"Controller '{controller}' does not exist. "
+            f"Available controllers: {list(controllers)}."
+        )
+
+    controller_config = controllers[controller]
+
+    if "fems" in controller_config:
+        # OPX1000
+        if fem is None:
+            raise ValueError(
+                f"qdac_trigger_fem must be specified for controller '{controller}'. "
+                f"Available FEM slots: {list(controller_config['fems'])}."
+            )
+
+        if fem not in controller_config["fems"]:
+            raise ValueError(
+                f"FEM slot {fem} does not exist on controller '{controller}'. "
+                f"Available FEM slots: {list(controller_config['fems'])}."
+            )
+
         port_config = controller_config["fems"][fem]
+
+    else:
+        # OPX+
+        if fem is not None:
+            raise ValueError(
+                f"Controller '{controller}' does not use FEM slots. "
+                "qdac_trigger_fem must be None."
+            )
+
+        port_config = controller_config
 
     digital_outputs = port_config.setdefault("digital_outputs", {})
     digital_inputs = {}

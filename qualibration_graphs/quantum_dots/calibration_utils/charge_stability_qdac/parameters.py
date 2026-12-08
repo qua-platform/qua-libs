@@ -53,8 +53,8 @@ class NodeSpecificParameters(RunnableParameters):
     spiral_use_precomputed_scan: bool = False
     """Use the legacy precomputed spiral lookup lists. Default is False. Set to True to force list-based spiral generation."""
 
-    post_trigger_wait_ns: int = 250000
-    """Pause after each QDAC trigger, allowing the DAC to settle before readout [ns]. Default is 10000."""
+    post_trigger_wait_ns: int = 250_000
+    """Pause after each QDAC trigger, allowing the DAC to settle before readout [ns]. Default is 250000."""
     qdac_dwell_time_us: float = 200
     """Dwell time programmed into each QDAC dc_list step [µs]. Default is 200."""
     
