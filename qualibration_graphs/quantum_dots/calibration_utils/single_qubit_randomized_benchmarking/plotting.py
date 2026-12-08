@@ -125,7 +125,8 @@ def plot_raw_data_with_fit(
         elif r.get("fitted_curve") is not None:
             fitted = r.get("fitted_curve")
 
-        if fitted is not None and len(fitted) == len(depths):
+        # A failed fit stores alpha = A = B = 0, so only draw the fit and its numbers when it succeeded
+        if success and fitted is not None and len(fitted) == len(depths):
             x_smooth = np.linspace(float(depths.min()), float(depths.max()), 200)
             alpha = r.get("alpha", 0)
             A = r.get("A", 0)
@@ -134,14 +135,20 @@ def plot_raw_data_with_fit(
             ax.plot(x_smooth, y_smooth, "-", lw=2, color="C1", label="fit")
 
         # Annotation
-        fidelity = r.get("native_gate_fidelity", float("nan"))
-        epc = r.get("error_per_clifford", float("nan"))
-        alpha_val = r.get("alpha", float("nan"))
+        if success:
+            fidelity = r.get("native_gate_fidelity", float("nan"))
+            epc = r.get("error_per_clifford", float("nan"))
+            alpha_val = r.get("alpha", float("nan"))
+            annotation = (
+                f"Native fidelity: {fidelity * 100:.2f}%\n" f"Error/Clifford: {epc * 100:.3f}%\n" f"α = {alpha_val:.5f}"
+            )
+        else:
+            annotation = "Fit failed"
 
         ax.text(
             0.95,
             0.95,
-            (f"Native fidelity: {fidelity * 100:.2f}%\n" f"Error/Clifford: {epc * 100:.3f}%\n" f"α = {alpha_val:.5f}"),
+            annotation,
             transform=ax.transAxes,
             fontsize=9,
             verticalalignment="top",
