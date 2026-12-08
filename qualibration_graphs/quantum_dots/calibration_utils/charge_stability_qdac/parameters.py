@@ -53,11 +53,21 @@ class NodeSpecificParameters(RunnableParameters):
     spiral_use_precomputed_scan: bool = False
     """Use the legacy precomputed spiral lookup lists. Default is False. Set to True to force list-based spiral generation."""
 
-    post_trigger_wait_ns: int = 10000
+    post_trigger_wait_ns: int = 250000
     """Pause after each QDAC trigger, allowing the DAC to settle before readout [ns]. Default is 10000."""
     qdac_dwell_time_us: float = 200
     """Dwell time programmed into each QDAC dc_list step [µs]. Default is 200."""
-
+    
+    qdac_trigger_controller: str = "con1"
+    """Controller used to generate the QDAC trigger."""
+    qdac_trigger_fem: Optional[int] = None
+    """FEM slot for OPX1000. Use None for OPX+."""
+    qdac_trigger_output_ports: List[int] = [1]
+    """OPX digital output ports used to trigger the QDACs simultaneously."""
+    qdac_trigger_input: int = 1
+    """External trigger input on the QDACs."""
+    qdac_trigger_pulse_length_ns: int = 1000
+    """Duration of the digital trigger pulse in ns."""
 
 class Parameters(
     NodeParameters,

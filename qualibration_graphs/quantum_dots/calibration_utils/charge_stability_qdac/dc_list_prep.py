@@ -10,7 +10,6 @@ from .helper_utils import get_voltage_arrays
 
 __all__ = ["prepare_dc_lists", "select_scan_trigger"]
 
-
 TRIGGER_PULSE_LENGTH_NS = 1000
 
 
@@ -154,6 +153,9 @@ def _load_physical_dc_lists(
 
             qdac_channel = getattr(dac_info["driver"], dac_info["channel_method"])(output_port)
 
+            print(f"{name}: {dac_name}, CH{output_port}, EXT{trig}")
+            print(f"Voltage list ({len(voltages)} points): {voltages}")
+            
             dc_list = qdac_channel.dc_list(
                 voltages=voltages,
                 dwell_s=node.parameters.qdac_dwell_time_us / 1e6,
@@ -190,9 +192,7 @@ def prepare_dc_lists(
         x_array = scan_mode.get_y_axis_order(x_volts_no_offset + resolved_x_offset)
 
         physical_dc_lists = _find_physical_dc_lists(virtual_dc_set, x_axis_name, x_array)
-        trig, trigger_gate_name = _resolve_trigger_gate(x_axis_name, physical_dc_lists, virtual_dc_set)
-        node.namespace["trigger_gate_name"] = trigger_gate_name
-        _load_physical_dc_lists(node, physical_dc_lists, virtual_dc_set, trig)
+        _load_physical_dc_lists(node, physical_dc_lists, virtual_dc_set, node.parameters.qdac_trigger_input)
         return
 
     if y_ext and not x_ext:
@@ -209,9 +209,7 @@ def prepare_dc_lists(
         y_array = scan_mode.get_y_axis_order(y_volts_no_offset + resolved_y_offset)
 
         physical_dc_lists = _find_physical_dc_lists(virtual_dc_set, y_axis_name, y_array)
-        trig, trigger_gate_name = _resolve_trigger_gate(y_axis_name, physical_dc_lists, virtual_dc_set)
-        node.namespace["trigger_gate_name"] = trigger_gate_name
-        _load_physical_dc_lists(node, physical_dc_lists, virtual_dc_set, trig)
+        _load_physical_dc_lists(node, physical_dc_lists, virtual_dc_set, node.parameters.qdac_trigger_input)
         return
 
     if x_ext and y_ext:
@@ -228,9 +226,7 @@ def prepare_dc_lists(
         physical_dc_lists = _find_physical_dc_list_per_pixel(
             virtual_dc_set, x_axis_name, y_axis_name, x_array, y_array, node.namespace["scan_mode"]
         )
-        trig, trigger_gate_name = _resolve_trigger_gate(x_axis_name, physical_dc_lists, virtual_dc_set)
-        node.namespace["trigger_gate_name"] = trigger_gate_name
-        _load_physical_dc_lists(node, physical_dc_lists, virtual_dc_set, trig)
+        _load_physical_dc_lists(node, physical_dc_lists, virtual_dc_set, node.parameters.qdac_trigger_input)
 
 
 def select_scan_trigger(

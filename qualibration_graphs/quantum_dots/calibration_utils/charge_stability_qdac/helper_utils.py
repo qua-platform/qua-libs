@@ -9,6 +9,7 @@ __all__ = [
     "set_dac_offsets",
     "build_sweep_axes",
     "refresh_sweep_axes",
+    "add_qdac_trigger_element",
 ]
 
 
@@ -153,3 +154,87 @@ def refresh_sweep_axes(node: QualibrationNode) -> None:
         axis_order,
         node.namespace["scan_mode"],
     )
+
+def add_qdac_trigger_element(config, parameters):
+    """
+    Add a dedicated digital-only QDAC trigger element to the QUA configuration.
+
+    The trigger element is independent of the physical voltage gates and can
+    drive one or multiple OPX digital output ports simultaneously. This allows
+    multiple QDAC instruments to receive the same trigger signal for synchronized
+    voltage list stepping.
+
+    Both OPX+ and OPX1000 are supported by specifying the controller, optional
+    FEM slot, and digital output ports through the node parameters.
+
+    This is a temporary node-level implementation until dedicated QDAC trigger
+    channels are supported by the wiring and quam-builder workflow.
+
+    Args:
+        config (dict): QUA configuration generated from the QuAM instance.
+        parameters: Node parameters containing the trigger port configuration
+            and pulse duration.
+
+    Returns:
+        dict: The updated QUA configuration containing the dedicated QDAC
+            trigger element, digital output ports, pulse, and digital waveform.
+
+    Raises:
+        ValueError: If the trigger ports are empty, duplicated, or already
+            assigned to another element.
+
+    Note:
+        The input configuration is modified in place. The QuAM state and
+        physical voltage gate configuration are not modified.
+    """
+    controller = parameters.qdac_trigger_controller
+    fem = parameters.qdac_trigger_fem
+    ports = parameters.qdac_trigger_output_ports
+
+    if not ports or len(ports) != len(set(ports)):
+        raise ValueError("QDAC trigger ports must be non-empty and unique.")
+
+    # Select the controller or FEM
+    controller_config = config["controllers"][controller]
+
+    if fem is None:
+        port_config = controller_config
+    else:
+        port_config = controller_config["fems"][fem]
+
+    digital_outputs = port_config.setdefault("digital_outputs", {})
+    digital_inputs = {}
+
+    for port in ports:
+        port_address = (controller, port) if fem is None else (controller, fem, port)
+
+        # Check whether the digital output is already used
+        for element_name, element in config["elements"].items():
+            for digital_input in element.get("digitalInputs", {}).values():
+                if tuple(digital_input["port"]) == port_address:
+                    raise ValueError(f"Digital output {port_address} is already used by {element_name}.")
+
+        digital_outputs.setdefault(port, {})
+
+        digital_inputs[f"trigger_{port}"] = {
+            "port": port_address,
+            "delay": 0,
+            "buffer": 0,
+        }
+
+    config["elements"]["qdac_trigger"] = {
+        "digitalInputs": digital_inputs,
+        "operations": {"trigger": "qdac_trigger_pulse"},
+    }
+
+    config["pulses"]["qdac_trigger_pulse"] = {
+        "operation": "control",
+        "length": parameters.qdac_trigger_pulse_length_ns,
+        "digital_marker": "qdac_trigger_marker",
+    }
+
+    config.setdefault("digital_waveforms", {})["qdac_trigger_marker"] = {
+        "samples": [(1, 0)],
+    }
+
+    return config
