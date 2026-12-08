@@ -375,7 +375,6 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
         return
 
     with node.record_state_updates():
-        op_name = node.parameters.operation
         for qp in node.namespace["qubit_pairs"]:
             fit_result = fit_results[qp.name]
             if not fit_result["success"]:
@@ -393,8 +392,12 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
             node.log(
                 f"For sensor {sensor_dot.name}, pair {dot_pair.name}, threshold calculated to be {fit_result['I_threshold']} and angle {float(fit_result['iw_angle'])}"
             )
-            sensor_dot._add_readout_params(dot_pair.name, threshold=float(fit_result["I_threshold"]))
-            sensor_dot.readout_thresholds[dot_pair.name] = float(fit_result["I_threshold"])
+            pair_ids = {
+                getattr(dot_pair, "id", None),
+                getattr(dot_pair, "name", None),
+            } - {None, ""}
+            for pair_id in pair_ids:
+                sensor_dot._add_readout_params(pair_id, threshold=float(fit_result["I_threshold"]))
 
 
 # %% {Save_results}
