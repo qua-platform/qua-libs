@@ -24,7 +24,7 @@ See the [QUAlibrate Documentation](https://qua-platform.github.io/qualibrate/) f
 
 ## Prerequisites
 
-- **Python:** Version 3.10 to 3.12 is supported.
+- **Python:** Versions 3.10 to 3.12 are supported for the superconducting and NV-center graphs. The quantum-dots graphs need Python 3.11 or newer (up to 3.14). Python 3.11 or 3.12 works for all of them.
 - **Python Virtual Environment:** Strongly recommended to avoid dependency conflicts.
   You can create one using:
 
@@ -36,7 +36,7 @@ See the [QUAlibrate Documentation](https://qua-platform.github.io/qualibrate/) f
     ```
   - **conda**: Anaconda's virtual environment manager
     ```bash
-    conda create -n qualibrate_env python=3.10
+    conda create -n qualibrate_env python=3.11
     conda activate qualibrate_env
     ```
 

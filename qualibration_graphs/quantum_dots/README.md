@@ -13,7 +13,7 @@ The shared [qualibration_graphs/README.md](../README.md) explains the general co
 
 ## Setup
 
-1. **Install** (Python 3.10–3.12), from this `quantum_dots` directory:
+1. **Install** (Python 3.11 or newer, up to 3.14), from this `quantum_dots` directory:
    ```bash
    pip install -e .
    ```
