@@ -13,6 +13,7 @@ from calibration_utils.charge_stability_opx import (
     get_axis_names_and_validate,
     plot_all,
 )
+
 from calibration_utils.charge_stability_qdac import (
     Parameters,
     get_voltage_arrays,
@@ -21,8 +22,11 @@ from calibration_utils.charge_stability_qdac import (
     build_sweep_axes,
     refresh_sweep_axes,
     prepare_dc_lists,
+    cleanup_dc_lists,
     build_qua_program_with_mixed_axes,
-    select_scan_trigger,
+    add_qdac_trigger_element,
+    QDAC_TRIGGER_ELEMENT,
+    QDAC_TRIGGER_OPERATION,
 )
 
 from qualibration_libs.runtime import simulate_and_plot
@@ -163,10 +167,6 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
             fast_axis_name=x_axis_name,
             scan_mode=scan_mode,
         )
-        virtual_dc_set = node.machine.virtual_dc_sets[vgs_id]
-
-        _, trigger_gate_name = select_scan_trigger(x_axis_name, y_axis_name, virtual_dc_set)
-        trigger_gate = virtual_dc_set.channels[trigger_gate_name]
 
         with program() as node.namespace["qua_program"]:
 
@@ -191,10 +191,10 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                         trig_counter < int(len(x_volts) * len(y_volts)),
                         trig_counter + 1,
                     ):
-                        # Play the chosen trigger
-                        trigger_gate.physical_channel.play("trigger")
+                        # Trigger all QDACs participating in the scan
+                        play(QDAC_TRIGGER_OPERATION, QDAC_TRIGGER_ELEMENT)
 
-                        # Wait for the trigger to be processed
+                        # Wait for the QDAC outputs to settle
                         wait(node.parameters.post_trigger_wait_ns // 4)
 
                         # Perform multiplexed measurements on the sensors
@@ -229,7 +229,10 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
 def simulate_qua_program(node: QualibrationNode[Parameters, Quam]):
     """Connect to the OPX and simulate the QUA program."""
     qmm = node.machine.connect()
-    config = node.machine.generate_config()
+    config = add_qdac_trigger_element(
+        node.machine.generate_config(),
+        node.parameters,
+    )
     # Simulate the QUA program, generate the waveform report and plot the simulated samples
     samples, fig, wf_report = simulate_and_plot(qmm, config, node.namespace["qua_program"], node.parameters)
     # Store the figure, waveform report and simulated samples
@@ -244,49 +247,127 @@ def simulate_qua_program(node: QualibrationNode[Parameters, Quam]):
 @node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.simulate)
 def execute_qua_program(node: QualibrationNode[Parameters, Quam]):
     """Connect to the OPX, execute the QUA program, and fetch raw I/Q into ``ds_raw``."""
-    qmm = node.machine.connect(skip_dacs=False)
 
-    # Set the voltages based on whether a) A desired offset is supplied and b) whether the axis is external. If both are satisfied, the offset is applied.
-    voltages_to_set = {
-        node.namespace["axes_names"]["x_axis"]: node.parameters.x_offset if node.parameters.x_from_qdac else None,
-        node.namespace["axes_names"]["y_axis"]: node.parameters.y_offset if node.parameters.y_from_qdac else None,
-    }
-    set_dac_offsets(
-        node,
-        dc_set_id=node.namespace["axes_names"]["gate_set_id"],
-        voltages=voltages_to_set,
+    # Generate the config and validate the trigger configuration before connecting to hardware.
+    config = add_qdac_trigger_element(
+        node.machine.generate_config(),
+        node.parameters,
     )
 
-    # Prepare the DC lists here, so that we ensure that the QMM has been connected at least once, and the DC set & dacs dict exist.
+    # Connect to the OPX and external DACs.
+    qmm = node.machine.connect(skip_dacs=False)
 
-    # ── QDAC dc_lists (Python side, before QUA runs) ───────────────────────
-    #
-    # For each QDAC-swept axis, resolve virtual → physical voltages and preload dc_lists.
-    # All lists share one external trigger; the OPX fires it once per slow-axis step.
-    # QDAC/QDAC 2D maps do not require additional triggers.
+    vgs_id = node.namespace["axes_names"]["gate_set_id"]
+    virtual_dc_set = node.machine.virtual_dc_sets[vgs_id]
 
-    prepare_dc_lists(node)
-    refresh_sweep_axes(node)
+    # Store the initial physical DC voltages before applying scan offsets.
+    # These voltages will be restored after the measurement, regardless of
+    # whether explicit scan offsets are provided.
+    initial_dc_voltages = {name: virtual_dc_set.get_voltage(name, requery=True) for name in virtual_dc_set.channels}
 
-    config = node.machine.generate_config()
-    # Execute the QUA program only if the quantum machine is available (this is to avoid interrupting running jobs).
-    with qm_session(qmm, config, timeout=node.parameters.timeout) as qm:
-        # The job is stored in the node namespace to be reused in the fetching_data run_action
-        node.namespace["job"] = job = qm.execute(node.namespace["qua_program"])
-        # Display the progress bar
-        data_fetcher = XarrayDataFetcher(job, node.namespace["sweep_axes"])
-        for dataset in data_fetcher:
-            progress_counter(
-                data_fetcher.get("n", 0),
-                node.parameters.num_shots,
-                start_time=data_fetcher.t_start,
-            )
-        # Display the execution report to expose possible runtime errors
-        node.log(job.execution_report())
-    # Canonicalize to (sensor, x_volts, y_volts) for downstream processing.
-    dataset = dataset.transpose("sensor", "x_volts", "y_volts")
-    # Register the raw dataset, reordering if the scan mode requires it (e.g. spiral).
-    node.results["ds_raw"] = node.namespace["scan_mode"].reorder_dataset(dataset)
+    # Keep track of the active DC lists and any execution error for cleanup.
+    active_dc_lists = []
+    execution_error = None
+
+    try:
+        # Set the voltages based on whether
+        # a) a desired offset is supplied
+        # b) the axis is swept by an external DAC
+        # If both conditions are satisfied, the offset is applied.
+        voltages_to_set = {
+            node.namespace["axes_names"]["x_axis"]: node.parameters.x_offset if node.parameters.x_from_qdac else None,
+            node.namespace["axes_names"]["y_axis"]: node.parameters.y_offset if node.parameters.y_from_qdac else None,
+        }
+
+        set_dac_offsets(
+            node,
+            dc_set_id=vgs_id,
+            voltages=voltages_to_set,
+        )
+
+        # Prepare the DC lists after connecting to the hardware,
+        # ensuring that the virtual DC set and DAC connections are available.
+
+        # ── QDAC dc_lists (Python side, before QUA runs) ───────────────────────
+        #
+        # Resolve virtual sweep voltages into physical gate voltages and preload
+        # the corresponding DC lists on all participating QDAC channels.
+        #
+        # A dedicated OPX trigger element drives all participating QDACs.
+        # For mixed QDAC/OPX scans, one trigger is sent per slow-axis step.
+        # For QDAC/QDAC scans, one trigger is sent per pixel.
+
+        prepare_dc_lists(node, active_dc_lists)
+
+        # Refresh the sweep coordinates using the applied DC offsets.
+        refresh_sweep_axes(node)
+
+        # Execute the QUA program only if the quantum machine is available
+        # (this is to avoid interrupting running jobs).
+        with qm_session(qmm, config, timeout=node.parameters.timeout) as qm:
+
+            # Store the job in the node namespace.
+            node.namespace["job"] = job = qm.execute(node.namespace["qua_program"])
+
+            # Fetch the measurement results and display the progress bar.
+            data_fetcher = XarrayDataFetcher(job, node.namespace["sweep_axes"])
+
+            for dataset in data_fetcher:
+                progress_counter(
+                    data_fetcher.get("n", 0),
+                    node.parameters.num_shots,
+                    start_time=data_fetcher.t_start,
+                )
+
+            # Display the execution report to expose possible runtime errors.
+            node.log(job.execution_report())
+
+        # Canonicalize to (sensor, x_volts, y_volts) for downstream processing.
+        dataset = dataset.transpose("sensor", "x_volts", "y_volts")
+
+        # Register the raw dataset, reordering if the scan mode requires it (e.g. spiral).
+        node.results["ds_raw"] = node.namespace["scan_mode"].reorder_dataset(dataset)
+
+    except BaseException as exc:
+        # Preserve the original execution error for subsequent cleanup.
+        execution_error = exc
+        raise
+
+    finally:
+        # ── QDAC cleanup and DC voltage restoration ───────────────────────
+        #
+        # Stop the DC list generators before restoring the original DC voltages.
+        # Each cleanup and restoration operation is attempted independently,
+        # so a failure on one channel does not prevent cleanup of other channels.
+
+        # Stop all QDAC voltage lists and collect cleanup errors.
+        cleanup_errors = cleanup_dc_lists(node, active_dc_lists)
+
+        node.log("Re-applying initial DC offsets.")
+
+        # Restore the initial physical DC voltages and return to fixed DC mode.
+        for name, voltage in initial_dc_voltages.items():
+            try:
+                channel = virtual_dc_set.channels[name]
+                channel.offset_parameter(voltage)
+            except Exception as exc:
+                node.log(f"Failed to restore {name} to {voltage:.6f} V: {exc}")
+                cleanup_errors.append(exc)
+
+        # Refresh the virtual DC levels to reflect the restored physical voltages.
+        try:
+            virtual_dc_set.all_current_voltages
+        except Exception as exc:
+            node.log(f"Failed to refresh virtual DC levels: {exc}")
+            cleanup_errors.append(exc)
+
+        # Report cleanup errors without masking the original execution error.
+        if cleanup_errors:
+            if execution_error is None:
+                raise ExceptionGroup("QDAC cleanup or voltage restoration failed", cleanup_errors)
+
+            for exc in cleanup_errors:
+                execution_error.add_note(f"QDAC cleanup error: {exc}")
 
 
 # %% {Load_historical_data}

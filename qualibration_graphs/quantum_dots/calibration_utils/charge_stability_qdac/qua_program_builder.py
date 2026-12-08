@@ -1,11 +1,12 @@
 import numpy as np
 
-from calibration_utils.common_utils import get_sensors
-from calibration_utils.charge_stability_qdac.dc_list_prep import select_scan_trigger
-from calibration_utils.charge_stability_qdac.helper_utils import build_sweep_axes
-
+from calibration_utils.charge_stability_qdac.helper_utils import (
+    build_sweep_axes,
+    QDAC_TRIGGER_ELEMENT,
+    QDAC_TRIGGER_OPERATION,
+)
 from qualang_tools.loops import from_array
-from qm.qua import program, declare, align, save, fixed, for_, stream_processing, FUNCTIONS, wait
+from qm.qua import program, declare, align, save, fixed, for_, stream_processing, FUNCTIONS, wait, play
 from qualibrate.core import QualibrationNode
 
 __all__ = [
@@ -21,7 +22,7 @@ def build_qua_program_with_mixed_axes(
     fast_axis_values: np.ndarray,
     scan_mode,
 ):
-    slow_obj = node.machine.get_component(slow_axis_name)
+    # slow_obj = node.machine.get_component(slow_axis_name)
     fast_obj = node.machine.get_component(fast_axis_name)
 
     slow_axis_len = len(slow_axis_values)
@@ -31,9 +32,6 @@ def build_qua_program_with_mixed_axes(
 
     n_avg = node.parameters.num_shots
     vgs_id = node.namespace["axes_names"]["gate_set_id"]
-    virtual_dc_set = node.machine.virtual_dc_sets[vgs_id]
-    _, trigger_gate_name = select_scan_trigger(slow_axis_name, slow_axis_name, virtual_dc_set)
-    trigger_gate = virtual_dc_set.channels[trigger_gate_name]
 
     build_sweep_axes(
         node,
@@ -69,7 +67,7 @@ def build_qua_program_with_mixed_axes(
             # ── OUTER LOOP: slow axis (QDAC) ──────────────────────
             with for_(slow_counter, 0, slow_counter < slow_axis_len, slow_counter + 1):
                 # one QDAC trigger per slow-axis step (dc_list advances the slow axis)
-                trigger_gate.physical_channel.play("trigger")
+                play(QDAC_TRIGGER_OPERATION, QDAC_TRIGGER_ELEMENT)
 
                 # ── MIDDLE LOOP: average over shots ───────────────────────
                 with for_(n, 0, n < n_avg, n + 1):
