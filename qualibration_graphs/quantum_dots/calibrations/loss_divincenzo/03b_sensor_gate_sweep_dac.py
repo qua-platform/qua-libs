@@ -357,7 +357,12 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
 
 
 # %% {Update_state}
-@node.run_action(skip_if=node.parameters.simulate or node.parameters.use_simulated_data)
+@node.run_action(
+    skip_if=node.parameters.simulate
+    or node.parameters.use_simulated_data
+    # The DAC offsets and the DAC connection only exist after execute_qua_program.
+    or node.parameters.load_data_id is not None
+)
 def update_state(node: QualibrationNode[Parameters, Quam]):
     """Update the relevant parameters if the sensor data analysis was successful."""
 
