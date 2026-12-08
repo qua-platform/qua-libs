@@ -191,7 +191,8 @@ def _extract_relevant_fit_parameters(
     fit.res_freq.attrs = {"long_name": "resonator frequency", "units": "Hz"}
 
     span_hz = node.parameters.frequency_span_in_mhz * 1e6
-    freq_success = np.abs(fit.frequency_shift.data) < span_hz
+    # The sweep covers ±span/2 around the current frequency, so a shift beyond span/2 is off the sweep
+    freq_success = np.abs(fit.frequency_shift.data) < span_hz / 2
     finite_success = np.isfinite(fit.frequency_shift.data) & np.isfinite(fit.optimal_power.data)
     success_criteria = freq_success & finite_success
     fit = fit.assign_coords(success=("sensor", success_criteria))
