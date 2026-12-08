@@ -156,7 +156,7 @@ def _load_physical_dc_lists(
 
             print(f"{name}: {dac_name}, CH{output_port}, EXT{trig}")
             print(f"Voltage list ({len(voltages)} points): {voltages}")
-            
+
             dc_list = qdac_channel.dc_list(
                 voltages=voltages,
                 dwell_s=node.parameters.qdac_dwell_time_us / 1e6,
@@ -196,7 +196,9 @@ def prepare_dc_lists(
         x_array = scan_mode.get_y_axis_order(x_volts_no_offset + resolved_x_offset)
 
         physical_dc_lists = _find_physical_dc_lists(virtual_dc_set, x_axis_name, x_array)
-        _load_physical_dc_lists(node, physical_dc_lists, virtual_dc_set, node.parameters.qdac_trigger_input, active_dc_lists)
+        _load_physical_dc_lists(
+            node, physical_dc_lists, virtual_dc_set, node.parameters.qdac_trigger_input, active_dc_lists
+        )
         return
 
     if y_ext and not x_ext:
@@ -213,7 +215,9 @@ def prepare_dc_lists(
         y_array = scan_mode.get_y_axis_order(y_volts_no_offset + resolved_y_offset)
 
         physical_dc_lists = _find_physical_dc_lists(virtual_dc_set, y_axis_name, y_array)
-        _load_physical_dc_lists(node, physical_dc_lists, virtual_dc_set, node.parameters.qdac_trigger_input, active_dc_lists)
+        _load_physical_dc_lists(
+            node, physical_dc_lists, virtual_dc_set, node.parameters.qdac_trigger_input, active_dc_lists
+        )
         return
 
     if x_ext and y_ext:
@@ -230,7 +234,10 @@ def prepare_dc_lists(
         physical_dc_lists = _find_physical_dc_list_per_pixel(
             virtual_dc_set, x_axis_name, y_axis_name, x_array, y_array, node.namespace["scan_mode"]
         )
-        _load_physical_dc_lists(node, physical_dc_lists, virtual_dc_set, node.parameters.qdac_trigger_input, active_dc_lists)
+        _load_physical_dc_lists(
+            node, physical_dc_lists, virtual_dc_set, node.parameters.qdac_trigger_input, active_dc_lists
+        )
+
 
 def cleanup_dc_lists(active_dc_lists: list):
     """
@@ -240,6 +247,7 @@ def cleanup_dc_lists(active_dc_lists: list):
     for qdac_channel, dc_list in active_dc_lists:
         qdac_channel.write_channel("sour{0}:dc:init:cont off")
         dc_list.close()
+
 
 def select_scan_trigger(
     x_axis_name: str,

@@ -155,6 +155,7 @@ def refresh_sweep_axes(node: QualibrationNode) -> None:
         node.namespace["scan_mode"],
     )
 
+
 def add_qdac_trigger_element(config, parameters):
     """
     Add a dedicated digital-only QDAC trigger element to the QUA configuration.
@@ -198,10 +199,7 @@ def add_qdac_trigger_element(config, parameters):
     controllers = config["controllers"]
 
     if controller not in controllers:
-        raise ValueError(
-            f"Controller '{controller}' does not exist. "
-            f"Available controllers: {list(controllers)}."
-        )
+        raise ValueError(f"Controller '{controller}' does not exist. " f"Available controllers: {list(controllers)}.")
 
     controller_config = controllers[controller]
 
@@ -224,10 +222,7 @@ def add_qdac_trigger_element(config, parameters):
     else:
         # OPX+
         if fem is not None:
-            raise ValueError(
-                f"Controller '{controller}' does not use FEM slots. "
-                "qdac_trigger_fem must be None."
-            )
+            raise ValueError(f"Controller '{controller}' does not use FEM slots. " "qdac_trigger_fem must be None.")
 
         port_config = controller_config
 
