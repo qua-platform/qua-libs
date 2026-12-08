@@ -8,7 +8,7 @@ from qualibrate.core import QualibrationNode
 from calibration_utils.charge_stability_opx import get_axis_names_and_validate, ScanMode
 from .helper_utils import get_voltage_arrays
 
-__all__ = ["prepare_dc_lists", "select_scan_trigger"]
+__all__ = ["prepare_dc_lists", "select_scan_trigger", "cleanup_dc_lists"]
 
 TRIGGER_PULSE_LENGTH_NS = 1000
 
@@ -139,6 +139,7 @@ def _load_physical_dc_lists(
     physical_dc_lists: Dict[str, List[float]],
     virtual_dc_set: VirtualDCSet,
     trig: int,
+    active_dc_lists: list,
 ):
     dacs = getattr(node.machine, "dacs", None)
     if dacs:
@@ -161,11 +162,14 @@ def _load_physical_dc_lists(
                 dwell_s=node.parameters.qdac_dwell_time_us / 1e6,
                 stepped=True,
             )
+            active_dc_lists.append((qdac_channel, dc_list))
+
             dc_list.start_on_external(trigger=trig)
 
 
 def prepare_dc_lists(
     node: QualibrationNode,
+    active_dc_lists: list,
 ):
     x_ext = node.parameters.x_from_qdac
     y_ext = node.parameters.y_from_qdac
@@ -192,7 +196,7 @@ def prepare_dc_lists(
         x_array = scan_mode.get_y_axis_order(x_volts_no_offset + resolved_x_offset)
 
         physical_dc_lists = _find_physical_dc_lists(virtual_dc_set, x_axis_name, x_array)
-        _load_physical_dc_lists(node, physical_dc_lists, virtual_dc_set, node.parameters.qdac_trigger_input)
+        _load_physical_dc_lists(node, physical_dc_lists, virtual_dc_set, node.parameters.qdac_trigger_input, active_dc_lists)
         return
 
     if y_ext and not x_ext:
@@ -209,7 +213,7 @@ def prepare_dc_lists(
         y_array = scan_mode.get_y_axis_order(y_volts_no_offset + resolved_y_offset)
 
         physical_dc_lists = _find_physical_dc_lists(virtual_dc_set, y_axis_name, y_array)
-        _load_physical_dc_lists(node, physical_dc_lists, virtual_dc_set, node.parameters.qdac_trigger_input)
+        _load_physical_dc_lists(node, physical_dc_lists, virtual_dc_set, node.parameters.qdac_trigger_input, active_dc_lists)
         return
 
     if x_ext and y_ext:
@@ -226,8 +230,16 @@ def prepare_dc_lists(
         physical_dc_lists = _find_physical_dc_list_per_pixel(
             virtual_dc_set, x_axis_name, y_axis_name, x_array, y_array, node.namespace["scan_mode"]
         )
-        _load_physical_dc_lists(node, physical_dc_lists, virtual_dc_set, node.parameters.qdac_trigger_input)
+        _load_physical_dc_lists(node, physical_dc_lists, virtual_dc_set, node.parameters.qdac_trigger_input, active_dc_lists)
 
+def cleanup_dc_lists(active_dc_lists: list):
+    """
+    Stop the QDAC voltage lists configured during the scan and
+    release their external trigger configuration.
+    """
+    for qdac_channel, dc_list in active_dc_lists:
+        qdac_channel.write_channel("sour{0}:dc:init:cont off")
+        dc_list.close()
 
 def select_scan_trigger(
     x_axis_name: str,
