@@ -8,7 +8,7 @@ This directory contains QUAlibration nodes and utilities for quantum dots. We we
    ```bash
    cd qualibration_graphs/quantum_dots
    ```
-2. Create a uv environment (Python 3.11 is recommended; `virtual-qpu` requires 3.11+):
+2. Create a uv environment (Python 3.11 or newer, up to 3.14):
    ```bash
    uv venv .venv --python 3.11
    ```
