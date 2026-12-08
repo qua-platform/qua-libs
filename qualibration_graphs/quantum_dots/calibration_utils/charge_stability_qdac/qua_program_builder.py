@@ -1,9 +1,10 @@
-from platform import node
-
 import numpy as np
 
-from calibration_utils.common_utils import get_sensors
-from calibration_utils.charge_stability_qdac.helper_utils import build_sweep_axes
+from calibration_utils.charge_stability_qdac.helper_utils import (
+    build_sweep_axes,
+    QDAC_TRIGGER_ELEMENT,
+    QDAC_TRIGGER_OPERATION,
+)
 from qualang_tools.loops import from_array
 from qm.qua import program, declare, align, save, fixed, for_, stream_processing, FUNCTIONS, wait, play
 from qualibrate.core import QualibrationNode
@@ -21,7 +22,7 @@ def build_qua_program_with_mixed_axes(
     fast_axis_values: np.ndarray,
     scan_mode,
 ):
-    slow_obj = node.machine.get_component(slow_axis_name)
+    # slow_obj = node.machine.get_component(slow_axis_name)
     fast_obj = node.machine.get_component(fast_axis_name)
 
     slow_axis_len = len(slow_axis_values)
@@ -66,7 +67,7 @@ def build_qua_program_with_mixed_axes(
             # ── OUTER LOOP: slow axis (QDAC) ──────────────────────
             with for_(slow_counter, 0, slow_counter < slow_axis_len, slow_counter + 1):
                 # one QDAC trigger per slow-axis step (dc_list advances the slow axis)
-                play("trigger", "qdac_trigger")
+                play(QDAC_TRIGGER_OPERATION, QDAC_TRIGGER_ELEMENT)
 
                 # ── MIDDLE LOOP: average over shots ───────────────────────
                 with for_(n, 0, n < n_avg, n + 1):

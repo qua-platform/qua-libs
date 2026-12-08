@@ -8,6 +8,8 @@ from .helper_utils import (
     build_sweep_axes,
     refresh_sweep_axes,
     add_qdac_trigger_element,
+    QDAC_TRIGGER_ELEMENT,
+    QDAC_TRIGGER_OPERATION,
 )
 
 __all__ = [
@@ -18,6 +20,7 @@ __all__ = [
     "build_sweep_axes",
     "refresh_sweep_axes",
     "build_qua_program_with_mixed_axes",
-    "select_scan_trigger",
     "add_qdac_trigger_element",
+    "QDAC_TRIGGER_ELEMENT",
+    "QDAC_TRIGGER_OPERATION",
 ]

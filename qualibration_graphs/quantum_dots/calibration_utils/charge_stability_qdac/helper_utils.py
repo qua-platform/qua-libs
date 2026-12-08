@@ -10,7 +10,12 @@ __all__ = [
     "build_sweep_axes",
     "refresh_sweep_axes",
     "add_qdac_trigger_element",
+    "QDAC_TRIGGER_ELEMENT",
+    "QDAC_TRIGGER_OPERATION",
 ]
+
+QDAC_TRIGGER_ELEMENT = "qdac_trigger"
+QDAC_TRIGGER_OPERATION = "trigger"
 
 
 def axis_source_bools(node: QualibrationNode):
@@ -246,12 +251,14 @@ def add_qdac_trigger_element(config, parameters):
             "buffer": 0,
         }
 
-    config["elements"]["qdac_trigger"] = {
+    config["elements"][QDAC_TRIGGER_ELEMENT] = {
         "digitalInputs": digital_inputs,
-        "operations": {"trigger": "qdac_trigger_pulse"},
+        "operations": {
+            QDAC_TRIGGER_OPERATION: QDAC_TRIGGER_ELEMENT,
+        },
     }
 
-    config["pulses"]["qdac_trigger_pulse"] = {
+    config["pulses"][QDAC_TRIGGER_ELEMENT] = {
         "operation": "control",
         "length": parameters.qdac_trigger_pulse_length_ns,
         "digital_marker": "qdac_trigger_marker",
