@@ -29,7 +29,7 @@ def generate_simulated_dataset(node: QualibrationNode) -> xr.Dataset:
     """
     node.namespace["sensors"] = sensors = get_sensors(node)
 
-    readout_length = node.parameters.readout_length_in_ns or 1000
+    readout_length = node.parameters.readout_length_in_ns
     time_axis = np.arange(0, readout_length, 1)
 
     node.namespace["sweep_axes"] = {

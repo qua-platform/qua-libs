@@ -12,7 +12,7 @@ class NodeSpecificParameters(RunnableParameters):
     """Time of flight in nanoseconds. Default is 28 ns."""
     readout_amplitude_in_v: Optional[float] = 0.1
     """Readout amplitude in volts. Default is 0.1 V."""
-    readout_length_in_ns: Optional[int] = 1000
+    readout_length_in_ns: int = 1000
     """Readout length in nanoseconds. Default is 1µs."""
     sensor_names: Optional[list[str]] = None
     """List of sensor names. Default is None."""

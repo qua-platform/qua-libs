@@ -103,8 +103,7 @@ def apply_tracked_changes(node: QualibrationNode[Parameters, Quam]):
                 resonator.time_of_flight = node.parameters.time_of_flight_in_ns
             if node.parameters.readout_amplitude_in_v is not None:
                 resonator.operations["readout"].amplitude = node.parameters.readout_amplitude_in_v
-            if node.parameters.readout_length_in_ns is not None:
-                resonator.operations["readout"].length = node.parameters.readout_length_in_ns
+            resonator.operations["readout"].length = node.parameters.readout_length_in_ns
 
             # Populate the list of tracked resonators
             node.namespace["tracked_resonators"].append(resonator)

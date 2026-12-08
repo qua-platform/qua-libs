@@ -98,8 +98,7 @@ def apply_tracked_changes(node: QualibrationNode[Parameters, Quam]):
         with tracked_updates(resonator, auto_revert=False, dont_assign_to_none=True) as resonator:
             if node.parameters.time_of_flight_in_ns is not None:
                 resonator.time_of_flight = node.parameters.time_of_flight_in_ns
-            if node.parameters.readout_length_in_ns is not None:
-                resonator.operations["readout"].length = node.parameters.readout_length_in_ns
+            resonator.operations["readout"].length = node.parameters.readout_length_in_ns
             if node.parameters.readout_amplitude_in_dBm is not None:
                 resonator.set_output_power(node.parameters.readout_amplitude_in_dBm, operation="readout")
 
