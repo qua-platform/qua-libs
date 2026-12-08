@@ -348,7 +348,6 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
         return
 
     with node.record_state_updates():
-        op_name = node.parameters.operation
         for qp in node.namespace["qubit_pairs"]:
             fit_result = fit_results[qp.name]
             if not fit_result["success"]:
@@ -356,7 +355,8 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
 
             dot_pair = qp.quantum_dot_pair
             sensor_dot = dot_pair.sensor_dots[0]
-            operation = sensor_dot.readout_resonator.operations[op_name]
+            # Update the pair-specific readout op that the QUA program measured.
+            operation = sensor_dot.readout_resonator.operations[f"readout_{dot_pair.name}"]
 
             optimal_ns = int(round(float(fit_result["optimal_sweep_value"])))
 
