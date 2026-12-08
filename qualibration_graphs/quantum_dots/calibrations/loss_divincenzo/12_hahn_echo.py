@@ -101,11 +101,15 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
 
     n_avg = node.parameters.num_shots  # repetitions averaged at each idle-delay point
 
-    # Tau axis: An array of wait times
-    tau_values = np.arange(
-        node.parameters.tau_min,
-        node.parameters.tau_max,
-        node.parameters.tau_step,
+    # Tau axis: An array of wait times, rounded down to the 4 ns clock cycle the OPX actually plays
+    tau_values = (
+        np.arange(
+            node.parameters.tau_min,
+            node.parameters.tau_max,
+            node.parameters.tau_step,
+        )
+        // 4
+        * 4
     )
     tau_clock_cycles = tau_values // 4  # ns → QUA clock cycles (1 cycle = 4 ns)
 

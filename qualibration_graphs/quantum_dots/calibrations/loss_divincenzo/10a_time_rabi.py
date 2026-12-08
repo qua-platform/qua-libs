@@ -99,11 +99,16 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     n_avg = node.parameters.num_shots  # repetitions averaged at each duration point
     operation = node.parameters.operation  # qubit gate whose duration is swept (x180 or x90)
 
-    # Duration axis [ns]: sweep around the expected π-pulse length (quantised to 4 ns on the OPX)
-    pulse_durations = np.arange(
-        node.parameters.min_wait_time_in_ns,
-        node.parameters.max_wait_time_in_ns,
-        node.parameters.time_step_in_ns,
+    # Duration axis [ns]: sweep around the expected π-pulse length, rounded down to the 4 ns
+    # clock cycle the OPX actually plays
+    pulse_durations = (
+        np.arange(
+            node.parameters.min_wait_time_in_ns,
+            node.parameters.max_wait_time_in_ns,
+            node.parameters.time_step_in_ns,
+        )
+        // 4
+        * 4
     )
 
     # Metadata for data fetching: labels the saved state arrays when results come back from the OPX

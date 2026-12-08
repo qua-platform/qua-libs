@@ -110,11 +110,15 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
 
     n_avg = node.parameters.num_shots  # repetitions averaged at each idle-time point
 
-    # Construct the array of tau times
-    tau_values = np.arange(
-        node.parameters.tau_min,
-        node.parameters.tau_max,
-        node.parameters.tau_step,
+    # Construct the array of tau times, rounded down to the 4 ns clock cycle the OPX actually plays
+    tau_values = (
+        np.arange(
+            node.parameters.tau_min,
+            node.parameters.tau_max,
+            node.parameters.tau_step,
+        )
+        // 4
+        * 4
     )
 
     # Register the sweep axes to be added to the dataset when fetching data.
