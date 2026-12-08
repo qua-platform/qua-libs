@@ -138,15 +138,18 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     # Number of averages
     n_avg = node.parameters.num_shots
 
-    # Set up the integration time array
-    integration_times = np.arange(
-        node.parameters.integration_time_start,
-        node.parameters.integration_time_stop,
-        node.parameters.integration_time_step,
-    )
+    # Set up the integration time sweep. measure_accumulated returns one accumulated value per
+    # integration_time_step chunk of the readout pulse (whose length is integration_time_stop),
+    # so the sweep runs from integration_time_step to integration_time_stop.
+    step = node.parameters.integration_time_step
+    stop = node.parameters.integration_time_stop
+    if step % 4 != 0:
+        raise ValueError(f"integration_time_step must be a multiple of 4 ns, got {step}.")
+    if stop % step != 0:
+        raise ValueError(f"integration_time_stop ({stop}) must be a multiple of integration_time_step ({step}).")
     # measure_accumulated takes the number of samples, which is determined by the integration time step
-    samples_per_chunk = node.parameters.integration_time_step // 4
-    array_size = len(integration_times)
+    samples_per_chunk = step // 4
+    array_size = stop // step
 
     # Register the sweep axes to be added to the dataset when fetching data.
     node.namespace["sweep_axes"] = {

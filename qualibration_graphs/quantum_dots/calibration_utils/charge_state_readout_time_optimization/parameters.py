@@ -14,12 +14,11 @@ class NodeSpecificParameters(RunnableParameters):
     """The quantum dot pairs to include in the measurement."""
     detuning_02: float = 0.05
     """The detuning value that ensures a 02 charge state."""
-    integration_time_start: int = 100
-    """Minimum integration time in nanoseconds."""
     integration_time_stop: int = 10000
-    """Maximum integration time in nanoseconds."""
+    """Maximum integration time in nanoseconds. Must be a multiple of integration_time_step."""
     integration_time_step: int = 100
-    """Step size for the integration time sweep in nanoseconds."""
+    """Step size for the integration time sweep in nanoseconds, which is also the first integration time.
+    Must be a multiple of 4 ns."""
     wait_time: int = 5000
     """The time to wait once stepped to the detuning_02 point before measurement."""
     ramp_duration: int = 16

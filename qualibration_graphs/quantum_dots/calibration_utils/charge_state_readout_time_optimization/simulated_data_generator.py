@@ -36,13 +36,7 @@ def generate_simulated_dataset(node: QualibrationNode) -> xr.Dataset:
     node.namespace["all_sensors"] = all_sensors = get_dot_pair_sensors(node)
     # -- Integration time axis (same construction as create_qua_program) -----
     samples_per_chunk = node.parameters.integration_time_step // 4
-    n_times = len(
-        np.arange(
-            node.parameters.integration_time_start,
-            node.parameters.integration_time_stop,
-            node.parameters.integration_time_step,
-        )
-    )
+    n_times = node.parameters.integration_time_stop // node.parameters.integration_time_step
     time_axis = np.arange(1, n_times + 1) * samples_per_chunk * 4
     n_reps = node.parameters.num_shots
 
