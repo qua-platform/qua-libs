@@ -84,6 +84,7 @@ def plot_individual_data_with_fit(
     ax2 = ax.twiny()
     (fit.assign_coords(detuning_MHz=fit.detuning / u.MHz).state).plot(ax=ax2, x="detuning_MHz", label="")
     ax2.set_xlabel("Detuning [MHz]")
+    ax2.set_title("")
 
     if fit is not None and "fit_curve" in fit.data_vars:
         ax2.plot(
