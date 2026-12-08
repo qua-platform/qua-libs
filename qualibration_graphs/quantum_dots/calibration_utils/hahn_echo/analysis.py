@@ -138,7 +138,8 @@ def _fit_single_qubit(
         result["offset"] = offset_best
         result["decay_rate"] = 2.0 / t2_best if t2_best > 0 else 0.0
         y_fit = basis @ coeffs
-        result["fitted_curve"] = y_fit
+        # Scatter back onto the full tau axis so the curve lines up with the dataset (NaN where masked)
+        result["fitted_curve"][mask] = y_fit
 
         # Quality gates: R², T2 off the DE bounds, T2 within the swept total-idle range
         ss_tot = float(np.sum((y - np.mean(y)) ** 2))
