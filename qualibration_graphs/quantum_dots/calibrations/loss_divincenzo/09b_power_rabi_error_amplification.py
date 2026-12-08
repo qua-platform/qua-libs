@@ -65,7 +65,7 @@ Figures (``node.results["figures"]``):
 
 State update:
     - The amplitude prefactor of the selected operation (``node.parameters.operation``).
-    - When calibrating x180, x90 is ALSO updated to half the x180 prefactor. 
+    - When calibrating x180, the x90 amplitude is ALSO scaled by the same prefactor, keeping the x90/x180 ratio.
     - When calibrating x90, x180 is NOT updated.
 """
 
@@ -286,7 +286,8 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
             opt_prefactor = node.results["fit_results"][q.name]["opt_amp"]
             q.macros[node.parameters.operation].update(amplitude_scale=opt_prefactor)
             if node.parameters.operation == "x180":
-                q.macros["x90"].update(amplitude_scale=opt_prefactor / 2)
+                # update() multiplies the stored amplitude, so the same prefactor keeps x90 at half x180.
+                q.macros["x90"].update(amplitude_scale=opt_prefactor)
 
 
 # %% {Save_results}

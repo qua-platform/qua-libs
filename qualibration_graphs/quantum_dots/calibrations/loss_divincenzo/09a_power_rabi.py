@@ -56,7 +56,7 @@ Figures (``node.results["figures"]``):
 
 State update:
     - The amplitude prefactor of the x180 gate.
-    - The x90 gate is also updated to half the x180 prefactor.
+    - The x90 amplitude is scaled by the same prefactor, keeping the x90/x180 amplitude ratio.
 """
 
 # Be sure to include [Parameters, Quam] so the node has proper type hinting
@@ -275,8 +275,10 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                 continue
 
             opt_prefactor = node.results["fit_results"][q.name]["opt_amp"]
+            # update() multiplies each pulse's stored amplitude, so scaling x90 by the same
+            # prefactor keeps it at half the x180 amplitude.
             q.macros["x180"].update(amplitude_scale=opt_prefactor)
-            q.macros["x90"].update(amplitude_scale=opt_prefactor / 2)
+            q.macros["x90"].update(amplitude_scale=opt_prefactor)
 
 
 # %% {Save_results}
