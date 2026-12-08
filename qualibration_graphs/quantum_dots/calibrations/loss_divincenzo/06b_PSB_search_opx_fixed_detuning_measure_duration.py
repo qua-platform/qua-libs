@@ -95,6 +95,12 @@ node.machine = Quam.load()
 @node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.use_simulated_data)
 def apply_tracked_changes(node: QualibrationNode[Parameters, Quam]):
     """Apply temporary state overrides for this run (reverted in ``revert_tracked_changes``)."""
+    # The wait after the ramp is in clock cycles, so a remainder would start the readout before the ramp ends.
+    for name in ("ramp_duration", "buffer_duration"):
+        value = getattr(node.parameters, name)
+        if value % 4 != 0:
+            raise ValueError(f"{name} must be divisible by 4. Received {name}={value}")
+
     # Select which qubit-pairs participate in this calibration
     node.namespace["qubit_pairs"] = qubit_pairs = get_qubit_pairs(node)
 

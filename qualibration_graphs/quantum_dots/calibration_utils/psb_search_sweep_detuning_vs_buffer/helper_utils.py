@@ -15,6 +15,11 @@ def extract_vgs_id(qubit_pairs):
 
 def validate_and_build_arrays(node):
     """Validate the 2D sweep settings and build both OPX and plotting axes."""
+    ramp_duration = int(node.parameters.ramp_duration)
+    if ramp_duration % 4 != 0:
+        # The wait after the ramp is in clock cycles, so a remainder would start the readout before the ramp ends.
+        raise ValueError(f"ramp_duration must be divisible by 4. Received ramp_duration={ramp_duration}")
+
     buffer_min = int(node.parameters.buffer_duration_min)
     buffer_max = int(node.parameters.buffer_duration_max)
     buffer_step = int(node.parameters.buffer_duration_step)
