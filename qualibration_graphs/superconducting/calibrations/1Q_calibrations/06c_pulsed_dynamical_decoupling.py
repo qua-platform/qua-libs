@@ -166,7 +166,9 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
             n_st.save("n")
             for i in range(num_qubits):
                 if node.parameters.use_state_discrimination:
-                    state_st[i].buffer(num_points).buffer(len(tau_values)).buffer(len(states)).average().save(f"state{i + 1}")
+                    state_st[i].buffer(num_points).buffer(len(tau_values)).buffer(len(states)).average().save(
+                        f"state{i + 1}"
+                    )
                 else:
                     I_st[i].buffer(num_points).buffer(len(tau_values)).buffer(len(states)).average().save(f"I{i + 1}")
                     Q_st[i].buffer(num_points).buffer(len(tau_values)).buffer(len(states)).average().save(f"Q{i + 1}")

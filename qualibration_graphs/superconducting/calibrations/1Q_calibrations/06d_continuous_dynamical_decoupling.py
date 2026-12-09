@@ -236,7 +236,9 @@ def execute_qua_program(node: QualibrationNode[Parameters, Quam]):
         data = {
             v: np.array(
                 [[_fetch(job, f"{v}{i + 1}_f{i_f}") for i_f in range(len(f_mhz))] for i in range(len(qubits))]
-            ).transpose(0, 2, 1, 3)  # (qubit, case, rabi_frequency, point)
+            ).transpose(
+                0, 2, 1, 3
+            )  # (qubit, case, rabi_frequency, point)
             for v in names
         }
     n_pts = next(iter(data.values())).shape[-1]

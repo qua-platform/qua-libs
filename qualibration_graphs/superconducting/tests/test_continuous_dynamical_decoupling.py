@@ -17,7 +17,11 @@ from calibration_utils.continuous_dynamical_decoupling import (  # noqa: E402
     get_spin_lock_schedule,
     mean_square_drive,
 )
-from calibration_utils.continuous_dynamical_decoupling.parameters import get_durations_cc, pi_pulse_area, prep_operation  # noqa: E402
+from calibration_utils.continuous_dynamical_decoupling.parameters import (
+    get_durations_cc,
+    pi_pulse_area,
+    prep_operation,
+)  # noqa: E402
 
 
 def _op(length, amplitude=None, waveform=None):
@@ -154,9 +158,7 @@ def _synthetic(T_par, T_perp, floors=None, noise=0.001, seed=0):
     f = np.array([0.5, 1.0, 2.0, 4.0, 8.0])
     t = np.linspace(0, 4 * max(max(T_par), max(T_perp)), 40)
     floors = np.zeros(len(f)) if floors is None else np.asarray(floors)
-    y = np.stack(
-        [0.5 * np.exp(-t[None, :] / np.asarray(T)[:, None]) + 0.5 + floors[:, None] for T in (T_par, T_perp)]
-    )
+    y = np.stack([0.5 * np.exp(-t[None, :] / np.asarray(T)[:, None]) + 0.5 + floors[:, None] for T in (T_par, T_perp)])
     y = y + noise * rng.standard_normal(y.shape)
     return xr.DataArray(
         y[None],

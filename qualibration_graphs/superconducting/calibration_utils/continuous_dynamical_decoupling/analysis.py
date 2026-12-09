@@ -182,9 +182,7 @@ def _select_rabi_frequency(ds_fit: xr.Dataset, max_loss: float, margin_sigma: fl
             rabi_frequency_best=1e6 * float(f_mhz[i_best]),
             T1rho_avg_best=1e-9 * float(Tq[i_best]) if ok else np.nan,
             at_boundary=ok and n > 1 and (i_best == n - 1 or i_sel == 0),
-            floor_shifted={
-                c: [1e6 * float(x) for x in f_mhz[f.floor_shifted.sel(case=c).values]] for c in cases
-            },
+            floor_shifted={c: [1e6 * float(x) for x in f_mhz[f.floor_shifted.sel(case=c).values]] for c in cases},
             success=ok,
         )
     ds_fit["rabi_frequency_selected"] = xr.DataArray(sel_list, coords=coords)

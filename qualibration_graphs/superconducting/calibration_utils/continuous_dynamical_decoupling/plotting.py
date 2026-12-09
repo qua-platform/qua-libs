@@ -49,8 +49,15 @@ def plot_t1rho_vs_rabi(ds_fit: xr.Dataset, qubits: List[AnyTransmon]):
         for case in fit.case.values:
             c = fit.sel(case=case)
             ax.errorbar(
-                f, 1e-3 * c.T1rho, yerr=1e-3 * c.T1rho_error, ms=4, capsize=2, color="gray", alpha=0.8,
-                label=str(case), **CASE_STYLE.get(str(case), {}),
+                f,
+                1e-3 * c.T1rho,
+                yerr=1e-3 * c.T1rho_error,
+                ms=4,
+                capsize=2,
+                color="gray",
+                alpha=0.8,
+                label=str(case),
+                **CASE_STYLE.get(str(case), {}),
             )
         T_avg = 1e-3 * fit.T1rho_avg.values
         ax.errorbar(f, T_avg, yerr=1e-3 * fit.T1rho_avg_error, fmt="ko-", ms=5, capsize=2, lw=2, label="average")

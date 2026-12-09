@@ -201,10 +201,14 @@ def add_tau_noise_spectrum(
     ds_fit["noise_alpha"] = s.alpha
     ds_fit["T1_subtracted"] = np.isfinite(T1_ns)
     n = len(qubits)
-    power = {k: np.full(n, np.nan) for k in ("chi2", "amplitude", "exponent", "floor", "amplitude_error",
-                                             "exponent_error", "floor_error")}
-    lor = {k: np.full(n, np.nan) for k in ("chi2", "level", "corner", "floor", "level_error", "corner_error",
-                                           "floor_error")}
+    power = {
+        k: np.full(n, np.nan)
+        for k in ("chi2", "amplitude", "exponent", "floor", "amplitude_error", "exponent_error", "floor_error")
+    }
+    lor = {
+        k: np.full(n, np.nan)
+        for k in ("chi2", "level", "corner", "floor", "level_error", "corner_error", "floor_error")
+    }
     model = np.array(["none"] * n, dtype=object)
     if fit:
         for iq, q in enumerate(qubits):

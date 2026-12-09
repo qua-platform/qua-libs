@@ -49,8 +49,17 @@ def plot_t2_vs_tau(ds_fit: xr.Dataset, qubits: List[AnyTransmon]):
         tau = fit.tau.values
         for st in fit.state.values:
             c = fit.sel(state=st)
-            ax.errorbar(tau, 1e-3 * c.T2, yerr=1e-3 * c.T2_error, ms=4, capsize=2, color="gray", alpha=0.8,
-                        label=str(st), **STATE_STYLE.get(str(st), {}))
+            ax.errorbar(
+                tau,
+                1e-3 * c.T2,
+                yerr=1e-3 * c.T2_error,
+                ms=4,
+                capsize=2,
+                color="gray",
+                alpha=0.8,
+                label=str(st),
+                **STATE_STYLE.get(str(st), {}),
+            )
             shifted = c.floor_shifted.values
             if np.any(shifted):
                 ax.plot(tau[shifted], 1e-3 * c.T2.values[shifted], "o", ms=8, mfc="white", mec="tab:orange", mew=1.5)
@@ -60,7 +69,9 @@ def plot_t2_vs_tau(ds_fit: xr.Dataset, qubits: List[AnyTransmon]):
             i_best = int(np.argmax(tau == float(fit.tau_best)))
             i_sel = int(np.argmax(tau == float(fit.tau_selected)))
             ax.axhspan((1 - loss) * T_avg[i_best], T_avg[i_best], color="tab:green", alpha=0.12, label="accepted")
-            ax.plot(tau[i_sel], T_avg[i_sel], "*", ms=14, color="tab:red", label=rf"$\tau_{{opt}}$ = {tau[i_sel]:.0f} ns")
+            ax.plot(
+                tau[i_sel], T_avg[i_sel], "*", ms=14, color="tab:red", label=rf"$\tau_{{opt}}$ = {tau[i_sel]:.0f} ns"
+            )
         if T1.get(name):
             ax.axhline(2e6 * T1[name], color="gray", ls=":", lw=1, label=r"$2T_1$")
         ax.set_xscale("log")
@@ -103,23 +114,41 @@ def plot_noise_spectrum(ds_fit: xr.Dataset, qubits: List[AnyTransmon]):
         A, beta, C = (float(fit[f"noise_fit_{k}"]) for k in ("amplitude", "exponent", "floor"))
         if np.isfinite(A) and f_line is not None:
             tag = " (best)" if best == "power_law" else ""
-            ax.plot(f_line, A * (NOISE_FIT_F_REF_HZ / f_line) ** beta + C, "r--", lw=1.5 if tag else 1,
-                    label=f"power law{tag}")
+            ax.plot(
+                f_line,
+                A * (NOISE_FIT_F_REF_HZ / f_line) ** beta + C,
+                "r--",
+                lw=1.5 if tag else 1,
+                label=f"power law{tag}",
+            )
             dA, dbeta, dC = (float(fit[f"noise_fit_{k}_error"]) for k in ("amplitude", "exponent", "floor"))
-            lines.append(rf"power law{tag}: $A$(1 MHz) = {A:.0f} $\pm$ {dA:.0f} Hz, $\beta$ = {beta:.2f} $\pm$ "
-                         rf"{dbeta:.2f}, $C$ = {C:.0f} Hz")
+            lines.append(
+                rf"power law{tag}: $A$(1 MHz) = {A:.0f} $\pm$ {dA:.0f} Hz, $\beta$ = {beta:.2f} $\pm$ "
+                rf"{dbeta:.2f}, $C$ = {C:.0f} Hz"
+            )
         if "noise_lor_level" in fit:
             S0, fc, Cl = (float(fit[f"noise_lor_{k}"]) for k in ("level", "corner", "floor"))
             if np.isfinite(S0) and f_line is not None:
                 tag = " (best)" if best == "lorentzian" else ""
-                ax.plot(f_line, S0 / (1 + (f_line / fc) ** 2) + Cl, "b-", lw=1.5 if tag else 1,
-                        label=f"Lorentzian{tag}")
+                ax.plot(
+                    f_line, S0 / (1 + (f_line / fc) ** 2) + Cl, "b-", lw=1.5 if tag else 1, label=f"Lorentzian{tag}"
+                )
                 dS0, dfc = (float(fit[f"noise_lor_{k}_error"]) for k in ("level", "corner"))
-                lines.append(rf"Lorentzian{tag}: $S_0$ = {S0:.0f} $\pm$ {dS0:.0f} Hz, $f_c$ = {1e-6 * fc:.2f} $\pm$ "
-                             rf"{1e-6 * dfc:.2f} MHz, $C$ = {Cl:.0f} Hz")
+                lines.append(
+                    rf"Lorentzian{tag}: $S_0$ = {S0:.0f} $\pm$ {dS0:.0f} Hz, $f_c$ = {1e-6 * fc:.2f} $\pm$ "
+                    rf"{1e-6 * dfc:.2f} MHz, $C$ = {Cl:.0f} Hz"
+                )
         if lines:
-            ax.text(0.98, 0.98, "\n".join(lines), transform=ax.transAxes, ha="right", va="top", fontsize=7,
-                    bbox=dict(facecolor="white", alpha=0.7, edgecolor="none"))
+            ax.text(
+                0.98,
+                0.98,
+                "\n".join(lines),
+                transform=ax.transAxes,
+                ha="right",
+                va="top",
+                fontsize=7,
+                bbox=dict(facecolor="white", alpha=0.7, edgecolor="none"),
+            )
         elif np.count_nonzero(np.isfinite(psd)):
             ax.text(0.98, 0.98, "no reliable fit", transform=ax.transAxes, ha="right", va="top", fontsize=7)
         ax.set_xscale("log")
@@ -137,8 +166,7 @@ def plot_noise_spectrum(ds_fit: xr.Dataset, qubits: List[AnyTransmon]):
 
 
 def plot_tau_noise_spectrum(ds_fit: xr.Dataset, qubits: List[AnyTransmon]):
-    """First-order dephasing noise spectrum S_f(f0) vs DD filter frequency f0 (parallel state), with the power-law fit.
-    """
+    """First-order dephasing noise spectrum S_f(f0) vs DD filter frequency f0 (parallel state), with the power-law fit."""
     keys = ["noise_frequency", "noise_psd", "noise_psd_error", "T1_subtracted"] + [
         k for k in ds_fit.data_vars if str(k).startswith(("noise_fit_", "noise_lor_", "noise_model"))
     ]
