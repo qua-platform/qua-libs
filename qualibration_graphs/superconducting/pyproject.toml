@@ -43,6 +43,3 @@ packages = ["calibrations", "quam_config", "calibration_utils"]
 
 [tool.hatch.metadata]
 allow-direct-references = true
-[tool.uv.sources]
-quam-builder = { git = "https://github.com/qua-platform/quam-builder.git", tag = "v0.8.0" }
-qualibration-libs = { git = "https://github.com/qua-platform/qualibration-libs.git", tag = "v0.3.3" }
