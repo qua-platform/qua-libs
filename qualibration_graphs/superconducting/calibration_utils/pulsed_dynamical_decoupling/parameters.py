@@ -4,16 +4,19 @@ The pulse half-spacing tau is swept directly. For each tau one block of the sequ
 is repeated n_blocks times, so the result depends only on tau and not on any idle window (e.g. a QEC round).
 """
 
-from dataclasses import replace
 from typing import List, Literal, Optional
 
 import numpy as np
-from pydantic import Field
+from pydantic import BaseModel, Field
 from qualibrate import NodeParameters
 from qualibrate.core.parameters import GroupParameters
 from qualibration_libs.parameters import QubitsExperimentNodeParameters, CommonNodeParameters
 
-from .dd_sequences import MIN_WAIT_CC, DDSequence, get_dd_sequence
+from quam_builder.architecture.superconducting.custom_gates.dynamical_decoupling import (
+    MIN_WAIT_CC,
+    DDSequence,
+    get_dd_sequence,
+)
 
 MIN_TAU_NS = 4 * MIN_WAIT_CC  # pulses at least 2 * 16 = 32 ns apart
 DEFAULT_MAX_TIME_NS = 100e3  # when no qubit has a T1
@@ -93,6 +96,20 @@ def get_pi_length_ns(qubit, sequence: DDSequence) -> int:
     return max(int(qubit.xy.operations[op].length) for op in sequence.operations)
 
 
+def restore_parameter_groups(parameters) -> None:
+    """Turn nested parameter groups back into their classes after ``node.load_from_id``.
+
+    Loaded parameters are rebuilt without validation, so groups (sequence, sweep, decision, ...) come back as plain
+    dicts and attribute access such as ``parameters.decision.max_relative_T2_loss`` fails. Validates each such dict
+    against the group class of its field, in place.
+    """
+    for name, field in type(parameters).model_fields.items():
+        value = getattr(parameters, name, None)
+        group = field.annotation
+        if isinstance(value, dict) and isinstance(group, type) and issubclass(group, BaseModel):
+            setattr(parameters, name, group.model_validate(value))
+
+
 def get_tau_values(node_parameters: Parameters) -> np.ndarray:
     """Return the sorted tau values in ns (multiples of 4, >= 16 ns)."""
     seq = node_parameters.sequence
@@ -151,19 +168,19 @@ def state_axis(sequence: DDSequence, state: str) -> str:
     return ref if state == "parallel" else OTHER_AXIS[ref]
 
 
-def get_prepared_sequence(name: str, state: str) -> DDSequence:
-    """The DD sequence with the preparation pulse for the given state."""
-    sequence = get_dd_sequence(name)
-    return replace(sequence, prep=PREP_OPERATIONS[state_axis(sequence, state)])
+def prep_operation(name: str, state: str) -> str:
+    """Pulse preparing (and, played again at the end, mapping back) the initial state of sequence ``name``: x90 puts
+    the superposition along y, y90 along x."""
+    return PREP_OPERATIONS[state_axis(get_dd_sequence(name), state)]
 
 
 def get_tau_sweep_schedule(node_parameters: Parameters, qubits) -> dict:
-    """Compute the sweep: tau values, blocks per point and per-qubit free evolution time per block (clock cycles)."""
+    """Compute the sweep: tau values, blocks per point, prep pulse per state and pi-pulse lengths."""
     if not node_parameters.sequence.states:
         raise ValueError("At least one state is needed.")
     states = [st for st in STATES if st in node_parameters.sequence.states]
     sequence = get_dd_sequence(node_parameters.sequence.sequence)
-    prep_ops = {st: get_prepared_sequence(sequence.name, st).prep for st in states}
+    prep_ops = {st: prep_operation(sequence.name, st) for st in states}
     p = sequence.pulses_per_block
     tau = get_tau_values(node_parameters)
     pi_lengths = {q.name: get_pi_length_ns(q, sequence) for q in qubits}
@@ -181,8 +198,6 @@ def get_tau_sweep_schedule(node_parameters: Parameters, qubits) -> dict:
         "max_time_ns": (max_time_ns := get_max_time_ns(node_parameters, qubits)),
         "block_counts": get_block_counts(tau, block_ns_max, max_time_ns, node_parameters.sweep.num_time_points),
         "pi_lengths": pi_lengths,
-        # One block holds p cells of 2 tau of free evolution; each pi pulse sits in the middle of its cell
-        "free_cc": p * 2 * tau // 4,
     }
 
 

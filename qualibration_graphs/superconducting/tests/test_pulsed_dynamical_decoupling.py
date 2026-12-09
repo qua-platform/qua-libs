@@ -13,11 +13,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from calibration_utils.pulsed_dynamical_decoupling import (  # noqa: E402
     assign_tau_schedule_coords,
     fit_dd_tau_data,
-    get_dd_sequence,
     get_tau_sweep_schedule,
     get_tau_values,
 )
 from calibration_utils.pulsed_dynamical_decoupling.parameters import Parameters  # noqa: E402
+from quam_builder.architecture.superconducting.custom_gates.dynamical_decoupling import (  # noqa: E402
+    dd_block_steps,
+    get_dd_sequence,
+)
 
 
 def _qubit(name="q1", t_pi=48, ops=("x90", "y90", "x180", "y180")):
@@ -45,13 +48,12 @@ def test_tau_values_reject_bad_input(bad):
 
 @pytest.mark.parametrize("name", ["CPMG", "XY4", "XY8"])
 def test_block_has_exact_tau_spacing(name):
-    """One unrolled block: tau - P - 2tau - ... - P - tau, exactly, for every scanned tau."""
-    q = _qubit()
-    schedule = get_tau_sweep_schedule(_params(sequence=name, tau_ns=[16, 100, 1000]), [q])
-    seq = get_dd_sequence(name)
-    for tau, free_cc in zip(schedule["tau_ns"], schedule["free_cc"]):
-        waits = [4 * s[1] for s in seq.window_steps(seq.pulses_per_block, int(free_cc)) if s[0] == "wait"]
-        assert waits == [tau] + [2 * tau] * (seq.pulses_per_block - 1) + [tau]
+    """Each scanned tau plays one block tau - P - 2tau - ... - P - tau exactly (quam-builder block, as the macro)."""
+    schedule = get_tau_sweep_schedule(_params(sequence=name, tau_ns=[16, 100, 1000]), [_qubit()])
+    p = get_dd_sequence(name).pulses_per_block
+    for tau in schedule["tau_ns"]:
+        waits = [4 * s[1] for s in dd_block_steps(1, name, int(tau) // 4) if s[0] == "wait"]
+        assert waits == [tau] + [2 * tau] * (p - 1) + [tau]
 
 
 def test_time_axis_spans_max_time_for_every_tau():
@@ -174,17 +176,16 @@ def test_shifted_curve_does_not_bias_shared_floor():
 
 
 def test_states_select_prep_pulse_relative_to_reference_axis():
-    from calibration_utils.pulsed_dynamical_decoupling.parameters import get_prepared_sequence, reference_axis
+    from calibration_utils.pulsed_dynamical_decoupling.parameters import prep_operation, reference_axis
 
     assert reference_axis(get_dd_sequence("CPMG")) == "y"  # y180 pulses
     assert reference_axis(get_dd_sequence("XY4")) == "x"  # first pulse x180
-    assert get_prepared_sequence("CPMG", "parallel").prep == "x90"  # state along y
-    assert get_prepared_sequence("CPMG", "perpendicular").prep == "y90"  # state along x
-    assert get_prepared_sequence("XY4", "parallel").prep == "y90"  # state along x
-    assert get_prepared_sequence("XY4", "perpendicular").prep == "x90"
-    assert get_prepared_sequence("XY4", "parallel").pulses == get_dd_sequence("XY4").pulses
+    assert prep_operation("CPMG", "parallel") == "x90"  # state along y
+    assert prep_operation("CPMG", "perpendicular") == "y90"  # state along x
+    assert prep_operation("XY4", "parallel") == "y90"  # state along x
+    assert prep_operation("XY4", "perpendicular") == "x90"
     with pytest.raises(ValueError):
-        get_prepared_sequence("CPMG", "z")
+        prep_operation("CPMG", "z")
 
 
 def test_schedule_records_states_and_checks_operation():
@@ -263,3 +264,16 @@ def test_power_law_spectrum_is_still_chosen_as_power_law():
     T2_ns, _ = _t2_from_spectrum(lambda f: 2000.0 * (1e6 / f) ** 1.0)
     _, res = fit_dd_tau_data(_synthetic(T2_ns, noise=0.0005), T1={"q1": 40e-6}, pi_length_ns={"q1": 48.0})
     assert res["q1"].noise_model == "power_law"
+
+
+def test_parameter_groups_are_restored_after_loading():
+    """load_from_id rebuilds parameters without validation: nested groups come back as dicts."""
+    from calibration_utils.continuous_dynamical_decoupling import Parameters as CwParameters
+    from calibration_utils.pulsed_dynamical_decoupling import restore_parameter_groups
+
+    for cls, attr in ((Parameters, "decision"), (CwParameters, "lock")):
+        loaded = cls.model_construct(**cls().model_dump())
+        assert isinstance(getattr(loaded, attr), dict)
+        restore_parameter_groups(loaded)
+        assert not isinstance(getattr(loaded, attr), dict)
+    assert loaded.lock.rotary_echo is True and loaded.decision.max_relative_T1rho_loss == 0.05

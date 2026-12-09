@@ -35,9 +35,8 @@ DEFAULT_MAX_TIME_NS = 100e3  # when no qubit has a T1
 # Default lock length in T1 per case: parallel curves reach ~2T1, perpendicular ones at most 4T1/3
 DEFAULT_MAX_TIME_T1 = {"parallel": 10, "perpendicular": 4}
 CASES = ("parallel", "perpendicular")
-# Lock-drive phase (degrees) for each lock axis, and the prep pulse putting the state along x or y:
+# Prep pulse putting the state along x or y (the lock-axis phase is applied by quam-builder's play_dd_cw_drive):
 # x90 rotates |0> onto the y axis, y90 onto the x axis
-LOCK_PHASE_DEG = {"x": 0.0, "y": 90.0}
 PREP_FOR_STATE_AXIS = {"y": "x90", "x": "y90"}
 OTHER_AXIS = {"x": "y", "y": "x"}
 
@@ -45,10 +44,10 @@ OTHER_AXIS = {"x": "y", "y": "x"}
 class SpinLockParameters(GroupParameters):
     """Lock drive."""
 
-    rabi_frequencies_mhz: List[float] = [0.25, 0.5, 1.0, 2.0, 4.0]
-    """Lock Rabi frequencies Omega to scan, in MHz (nominal, from the pi-pulse area). The drive power grows as
-    Omega^2 and is on for the whole lock, so higher values (up to ~10 MHz) are allowed but must be asked for.
-    Default is [0.25, 0.5, 1, 2, 4]."""
+    rabi_frequencies_mhz: List[float] = [1.0, 2.0, 4.0, 6.0, 8.0]
+    """Lock Rabi frequencies Omega to scan, in MHz (nominal, from the pi-pulse area). Values above what the lock
+    operation reaches on any of the selected qubits (amp() scale at most 2) are dropped, with a log message. Below
+    ~1 MHz the lock barely helps; the drive power grows as Omega^2. Default is [1, 2, 4, 6, 8]."""
     lock_axis: Literal["x", "y"] = "y"
     """Equator axis of the lock drive. Default is "y"."""
     cases: List[Literal["parallel", "perpendicular"]] = ["parallel", "perpendicular"]
@@ -113,22 +112,38 @@ def pi_pulse_area(qubit, pi_operation: str = "x180") -> float:
     return float(np.sum(np.real(np.asarray(op.calculate_waveform()))))
 
 
-def get_amplitude_scales(node_parameters: Parameters, qubit) -> np.ndarray:
-    """amp() scale of the lock operation for each Omega: V = Omega * 2 A_pi, scale = V / lock amplitude."""
+def _check_operations(node_parameters: Parameters, qubit) -> None:
     lock = node_parameters.lock
     needed = {lock.lock_operation, lock.pi_operation} | {prep_operation(lock.lock_axis, c) for c in lock.cases}
     missing = sorted(op for op in needed if op not in qubit.xy.operations)
     if missing:
         raise ValueError(f"{qubit.name}: operations {missing} are not defined.")
+
+
+def max_rabi_frequency_mhz(node_parameters: Parameters, qubit) -> float:
+    """Highest Omega in MHz reachable with the lock operation: amp() scales it by at most MAX_AMPLITUDE_SCALE."""
+    _check_operations(node_parameters, qubit)
+    lock = node_parameters.lock
     area = pi_pulse_area(qubit, lock.pi_operation)
     lock_amp = float(qubit.xy.operations[lock.lock_operation].amplitude)
-    omega = 1e-3 * np.asarray(lock.rabi_frequencies_mhz, dtype=float)  # cycles per ns
-    scales = omega * 2 * area / lock_amp
+    return 1e3 * MAX_AMPLITUDE_SCALE * lock_amp / (2 * area)
+
+
+def get_amplitude_scales(node_parameters: Parameters, qubit, rabi_frequencies_mhz=None) -> np.ndarray:
+    """amp() scale of the lock operation for each Omega: V = Omega * 2 A_pi, scale = V / lock amplitude.
+
+    rabi_frequencies_mhz defaults to lock.rabi_frequencies_mhz; every value must be reachable (see
+    max_rabi_frequency_mhz)."""
+    _check_operations(node_parameters, qubit)
+    lock = node_parameters.lock
+    f_mhz = lock.rabi_frequencies_mhz if rabi_frequencies_mhz is None else rabi_frequencies_mhz
+    area = pi_pulse_area(qubit, lock.pi_operation)
+    lock_amp = float(qubit.xy.operations[lock.lock_operation].amplitude)
+    scales = 1e-3 * np.asarray(f_mhz, dtype=float) * 2 * area / lock_amp
     if np.any(scales > MAX_AMPLITUDE_SCALE) or np.any(scales <= 0):
-        omega_max = 1e3 * MAX_AMPLITUDE_SCALE * lock_amp / (2 * area)
         raise ValueError(
-            f"{qubit.name}: Rabi frequencies must be in (0, {omega_max:.2f}] MHz with '{lock.lock_operation}' "
-            f"({lock_amp} V) and the {area:.2f} V ns pi-pulse area, got {lock.rabi_frequencies_mhz}."
+            f"{qubit.name}: Rabi frequencies must be in (0, {max_rabi_frequency_mhz(node_parameters, qubit):.2f}] MHz "
+            f"with '{lock.lock_operation}' ({lock_amp} V) and the {area:.2f} V ns pi-pulse area, got {list(f_mhz)}."
         )
     return scales
 
@@ -167,13 +182,22 @@ def get_durations_cc(
 def get_spin_lock_schedule(node_parameters: Parameters, qubits) -> dict:
     """Compute the sweep: per case the prep pulse, the longest lock and the lock durations for each Omega (all cases
     padded to the same number of points by repeating the last duration), plus per-qubit amplitude scales. The Omega
-    values are sorted from the weakest to the strongest drive (the order in which they run)."""
+    values are sorted from the weakest to the strongest drive (the order in which they run); values above the lowest
+    reachable maximum among the qubits are dropped (listed in dropped_rabi_frequencies_mhz)."""
     lock = node_parameters.lock
     if not lock.cases:
         raise ValueError("At least one case is needed.")
     cases = [c for c in CASES if c in lock.cases]
-    order = np.argsort(lock.rabi_frequencies_mhz)
-    f_mhz = np.asarray(lock.rabi_frequencies_mhz, dtype=float)[order]
+    # Shared Omega list: drop values above the lowest reachable maximum among the qubits
+    omega_max = min(max_rabi_frequency_mhz(node_parameters, q) for q in qubits)
+    requested = sorted(float(f) for f in lock.rabi_frequencies_mhz)
+    f_mhz = np.array([f for f in requested if 0 < f <= omega_max])
+    dropped = [f for f in requested if f not in f_mhz]
+    if not len(f_mhz):
+        raise ValueError(
+            f"No Rabi frequency in {requested} MHz is reachable: the highest common Omega is {omega_max:.2f} MHz "
+            f"with '{lock.lock_operation}'. Lower the values or raise the lock operation amplitude."
+        )
     n = node_parameters.sweep.num_time_points
     max_time = {c: get_max_time_ns(node_parameters, qubits, c) for c in cases}
     durations = {}
@@ -188,13 +212,14 @@ def get_spin_lock_schedule(node_parameters: Parameters, qubits) -> dict:
     }
     return {
         "lock_axis": lock.lock_axis,
-        "lock_phase_deg": LOCK_PHASE_DEG[lock.lock_axis],
         "lock_operation": lock.lock_operation,
         "rotary_echo": lock.rotary_echo,
         "cases": cases,
         "prep_operations": {c: prep_operation(lock.lock_axis, c) for c in cases},
         "rabi_frequencies_mhz": f_mhz,
-        "amplitude_scales": {q.name: get_amplitude_scales(node_parameters, q)[order] for q in qubits},
+        "amplitude_scales": {q.name: get_amplitude_scales(node_parameters, q, f_mhz) for q in qubits},
+        "dropped_rabi_frequencies_mhz": dropped,
+        "max_rabi_frequency_mhz": omega_max,
         "max_time_ns": max_time,
         "durations_cc": durations,  # case -> (rabi_frequency, point)
     }

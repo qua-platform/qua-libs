@@ -1,5 +1,6 @@
 # %% {Imports}
 import matplotlib.pyplot as plt
+from contextlib import nullcontext
 import xarray as xr
 from dataclasses import asdict
 
@@ -10,10 +11,11 @@ from qualang_tools.results import progress_counter
 
 from qualibrate import QualibrationNode
 from quam_config import Quam
+from quam_builder.architecture.superconducting.custom_gates import DDMacro
+from quam_builder.architecture.superconducting.custom_gates.dynamical_decoupling import get_dd_sequence, play_dd_blocks
 from calibration_utils.pulsed_dynamical_decoupling import (
+    restore_parameter_groups,
     Parameters,
-    get_prepared_sequence,
-    get_dd_sequence,
     get_tau_sweep_schedule,
     assign_tau_schedule_coords,
     process_raw_dataset,
@@ -55,8 +57,11 @@ Prerequisites:
     - T1 (05_T1): sets the default scan length (3 x 2T1) and the 2T1 reference line.
     - Flux point set if relevant (qubit.z.flux_point).
 
-State update (one set of keys per sequence, shown here for CPMG):
-    - qubit.extras["dd_CPMG_tau_opt"], ["dd_CPMG_T2_avg"], ["dd_CPMG_T2_parallel"], ["dd_CPMG_T2_perpendicular"]
+State update:
+    - qubit.macros["dd"] (sequence, tau = tau_opt) and qubit.T2dd (T2_avg there): the idle DD used for example on QEC
+      data qubits during ancilla readout.
+    - qubit.extras["dd_<SEQ>_tau_opt"], ["dd_<SEQ>_T2_avg"], ["dd_<SEQ>_T2_parallel"], ["dd_<SEQ>_T2_perpendicular"]
+      (diagnostics, one set per sequence)
 """
 
 
@@ -88,7 +93,6 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     node.namespace["schedule"] = schedule = get_tau_sweep_schedule(node.parameters, qubits)
     sequence = get_dd_sequence(schedule["sequence"])
     states = schedule["states"]
-    prepared = {st: get_prepared_sequence(sequence.name, st) for st in states}
     tau_values = schedule["tau_ns"]
     block_counts = schedule["block_counts"]
     num_points = block_counts.shape[1]
@@ -130,16 +134,22 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                                 reset_frame(qubit.xy.name)
                                 qubit.reset(node.parameters.reset_type, node.parameters.simulate)
                             align()
-                            # Qubit manipulation: prep - [block] x n_blocks - prep
+                            # Qubit manipulation: prep - [block] x n_blocks - prep, the blocks being exactly the
+                            # pulse train of the idle macro qubit.macros["dd"] (quam-builder play_dd_blocks)
+                            prep = schedule["prep_operations"][st]
+                            strict = node.parameters.sequence.use_strict_timing
                             for i, qubit in multiplexed_qubits.items():
-                                prepared[st].play(
-                                    qubit,
-                                    n_blocks,
-                                    j[i],
-                                    n_pulses=sequence.pulses_per_block,
-                                    free_cc=int(schedule["free_cc"][i_tau]),
-                                    strict=node.parameters.sequence.use_strict_timing,
-                                )
+                                with strict_timing_() if strict else nullcontext():
+                                    qubit.xy.play(prep)
+                                    play_dd_blocks(
+                                        qubit,
+                                        n_blocks,
+                                        sequence.name,
+                                        tau=1e-9 * float(tau_values[i_tau]),
+                                        loop_var=j[i],
+                                        strict=False,
+                                    )
+                                    qubit.xy.play(prep)
                             align()
                             # Qubit readout
                             for i, qubit in multiplexed_qubits.items():
@@ -197,6 +207,7 @@ def load_data(node: QualibrationNode[Parameters, Quam]):
     """Load a previously acquired dataset."""
     load_data_id = node.parameters.load_data_id
     node.load_from_id(node.parameters.load_data_id)
+    restore_parameter_groups(node.parameters)  # nested groups are loaded as dicts
     node.parameters.load_data_id = load_data_id
     node.namespace["qubits"] = get_qubits(node)
 
@@ -233,16 +244,24 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
 # %% {Update_state}
 @node.run_action(skip_if=node.parameters.simulate)
 def update_state(node: QualibrationNode[Parameters, Quam]):
-    """Store tau_opt, the state-averaged T2 and T2 per state (window independent) if the fit was successful."""
+    """Set the idle macro qubit.macros["dd"] (sequence, tau_opt) and qubit.T2dd, and store the per-sequence diagnostics
+    in extras, if the fit was successful."""
     with node.record_state_updates():
         for q in node.namespace["qubits"]:
             if node.outcomes[q.name] == "failed":
                 continue
-            fit_result = node.results["fit_results"][q.name]
-            prefix = f"dd_{fit_result['sequence']}"
-            q.extras[f"{prefix}_tau_opt"] = fit_result["tau_opt"]
-            q.extras[f"{prefix}_T2_avg"] = fit_result["T2_avg"]
-            for st, T2 in fit_result["T2"].items():
+            r = node.results["fit_results"][q.name]
+            # Idle DD: this sequence at tau_opt, and the state-averaged T2 there
+            if not isinstance(q.macros.get("dd"), DDMacro):
+                q.macros["dd"] = DDMacro()
+            q.macros["dd"].sequence = r["sequence"]
+            q.macros["dd"].tau = r["tau_opt"]
+            q.T2dd = r["T2_avg"]
+            # Diagnostics, one set per sequence
+            prefix = f"dd_{r['sequence']}"
+            q.extras[f"{prefix}_tau_opt"] = r["tau_opt"]
+            q.extras[f"{prefix}_T2_avg"] = r["T2_avg"]
+            for st, T2 in r["T2"].items():
                 q.extras[f"{prefix}_T2_{st}"] = T2
 
 

@@ -56,8 +56,20 @@ def test_amplitude_scale_from_pi_area():
 
 
 def test_rejects_unreachable_rabi_frequency():
-    with pytest.raises(ValueError, match="Rabi frequencies"):
+    with pytest.raises(ValueError, match="No Rabi frequency"):
         get_spin_lock_schedule(_params(rabi_frequencies_mhz=[12.0]), [_qubit(pi_area=9.0, square_amp=0.1)])
+
+
+def test_default_omegas_are_capped_by_the_weakest_qubit():
+    """Default [1, 2, 4, 6, 8] MHz; Omegas above the lowest reachable maximum among the qubits are dropped."""
+    assert Parameters().lock.rabi_frequencies_mhz == [1.0, 2.0, 4.0, 6.0, 8.0]
+    strong, weak = _qubit("q1", pi_area=9.0), _qubit("q2", pi_area=13.5)  # max 11.1 and 7.4 MHz at 0.1 V
+    sch = get_spin_lock_schedule(_params(), [strong, weak])
+    np.testing.assert_allclose(sch["rabi_frequencies_mhz"], [1, 2, 4, 6])
+    assert sch["dropped_rabi_frequencies_mhz"] == [8.0]
+    assert sch["max_rabi_frequency_mhz"] == pytest.approx(7.41, abs=0.01)
+    assert sch["durations_cc"]["parallel"].shape[0] == 4 and sch["amplitude_scales"]["q2"].shape == (4,)
+    assert get_spin_lock_schedule(_params(), [strong])["dropped_rabi_frequencies_mhz"] == []
 
 
 @pytest.mark.parametrize(

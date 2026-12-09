@@ -11,6 +11,10 @@ from qualang_tools.results import progress_counter
 
 from qualibrate import QualibrationNode
 from quam_config import Quam
+from quam.components.pulses import SquarePulse
+from quam_builder.architecture.superconducting.custom_gates import DDCwMacro
+from quam_builder.architecture.superconducting.custom_gates.dynamical_decoupling import play_dd_cw_drive
+from calibration_utils.pulsed_dynamical_decoupling import restore_parameter_groups
 from calibration_utils.continuous_dynamical_decoupling import (
     Parameters,
     get_spin_lock_schedule,
@@ -58,9 +62,11 @@ Prerequisites:
     - A constant-envelope operation (default x180_Square); its amplitude is rescaled, so it need not be calibrated.
     - T1 (05_T1): sets the default lock lengths and the 2T1 line.
 
-State update (one set of keys per lock axis, shown here for y):
-    - qubit.extras["spin_lock_y_rabi_frequency"], ["spin_lock_y_amplitude_scale"], ["spin_lock_y_T1rho_avg"]
-    - qubit.extras["spin_lock_y_T1rho_parallel"], ["spin_lock_y_T1rho_perpendicular"] (for the cases measured)
+State update:
+    - qubit.xy.operations["dd_cw"] (flat drive with the amplitude of the selected Omega), qubit.macros["dd_cw"] (Omega,
+      lock axis, rotary echo) and qubit.T2dd_cw (T1rho_avg there): the continuous idle DD.
+    - qubit.extras["dd_cw_<axis>_rabi_frequency"], ["dd_cw_<axis>_amplitude_scale"], ["dd_cw_<axis>_T2_avg"],
+      ["dd_cw_<axis>_T2_parallel"], ["dd_cw_<axis>_T2_perpendicular"] (diagnostics)
 """
 
 
@@ -90,7 +96,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     node.namespace["schedule"] = schedule = get_spin_lock_schedule(node.parameters, qubits)
     f_mhz, cases = schedule["rabi_frequencies_mhz"], schedule["cases"]
     n_pts = next(iter(schedule["durations_cc"].values())).shape[1]
-    lock_op, phase, echo = schedule["lock_operation"], schedule["lock_phase_deg"], schedule["rotary_echo"]
+    lock_op, echo = schedule["lock_operation"], schedule["rotary_echo"]
     # Per-shot overhead besides the lock: reset wait + pulses + readout
     overhead_ns = max(
         float(getattr(q, "thermalization_time", 0) or 0) + float(q.resonator.operations["readout"].length) + 200
@@ -103,6 +109,12 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
         + ", ".join(f"{1e-3 * schedule['max_time_ns'][c]:.0f} us ({c})" for c in cases)
         + f". Estimated machine time ~{run_time_s:.0f} s (one job)."
     )
+    if schedule["dropped_rabi_frequencies_mhz"]:
+        node.log(
+            f"Omega {schedule['dropped_rabi_frequencies_mhz']} MHz dropped: above the highest Omega reachable on all "
+            f"selected qubits ({schedule['max_rabi_frequency_mhz']:.2f} MHz with '{lock_op}'); raise its amplitude "
+            f"to go higher."
+        )
     for name, p in mean_square_drive(schedule, qubits).items():
         node.log(
             f"{name}: lock drive at the highest Omega has <V^2> = {p['lock']:.2e} V^2, "
@@ -143,24 +155,21 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                                 reset_frame(qubit.xy.name)
                                 qubit.reset(node.parameters.reset_type, node.parameters.simulate)
                             align()
-                            # Qubit manipulation: prep - lock along the lock axis - prep
+                            # Qubit manipulation: prep - lock along the lock axis - prep, the lock being exactly the
+                            # drive of the idle macro qubit.macros["dd_cw"] (quam-builder play_dd_cw_drive)
                             for i, qubit in multiplexed_qubits.items():
                                 scale = float(schedule["amplitude_scales"][qubit.name][i_f])
                                 qubit.xy.play(prep_op)
                                 with if_(duration > 0):
-                                    if phase:
-                                        qubit.xy.frame_rotation_2pi(phase / 360)
-                                    if echo:
-                                        # Two equal halves with the drive phase flipped by 180 deg
-                                        assign(half, duration >> 1)
-                                        qubit.xy.play(lock_op, amplitude_scale=scale, duration=half)
-                                        qubit.xy.frame_rotation_2pi(0.5)
-                                        qubit.xy.play(lock_op, amplitude_scale=scale, duration=half)
-                                        qubit.xy.frame_rotation_2pi(-0.5)
-                                    else:
-                                        qubit.xy.play(lock_op, amplitude_scale=scale, duration=duration)
-                                    if phase:
-                                        qubit.xy.frame_rotation_2pi(-phase / 360)
+                                    play_dd_cw_drive(
+                                        qubit,
+                                        duration,
+                                        lock_op,
+                                        lock_axis=schedule["lock_axis"],
+                                        rotary_echo=echo,
+                                        amplitude_scale=scale,
+                                        half_var=half,
+                                    )
                                 qubit.xy.play(prep_op)
                             align()
                             # Qubit readout
@@ -249,6 +258,7 @@ def load_data(node: QualibrationNode[Parameters, Quam]):
     """Load a previously acquired dataset."""
     load_data_id = node.parameters.load_data_id
     node.load_from_id(node.parameters.load_data_id)
+    restore_parameter_groups(node.parameters)  # nested groups are loaded as dicts
     node.parameters.load_data_id = load_data_id
     node.namespace["qubits"] = get_qubits(node)
 
@@ -282,18 +292,33 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
 # %% {Update_state}
 @node.run_action(skip_if=node.parameters.simulate)
 def update_state(node: QualibrationNode[Parameters, Quam]):
-    """Store the selected Omega (and its amplitude scale), the state-averaged T1rho and T1rho per case."""
+    """Set the continuous idle DD (qubit.xy.operations["dd_cw"], qubit.macros["dd_cw"], qubit.T2dd_cw) and store the
+    diagnostics in extras, if the fit was successful."""
     with node.record_state_updates():
         for q in node.namespace["qubits"]:
             if node.outcomes[q.name] == "failed":
                 continue
             r = node.results["fit_results"][q.name]
-            prefix = f"spin_lock_{r['lock_axis']}"
+            # Idle continuous DD: flat drive at the selected Omega, the macro, and the state-averaged decay time
+            lock = q.xy.operations[node.parameters.lock.lock_operation]
+            amplitude = float(lock.amplitude) * float(r["amplitude_scale"])
+            if isinstance(q.xy.operations.get("dd_cw"), SquarePulse):
+                q.xy.operations["dd_cw"].amplitude = amplitude
+            else:
+                q.xy.operations["dd_cw"] = SquarePulse(length=int(lock.length), amplitude=amplitude)
+            if not isinstance(q.macros.get("dd_cw"), DDCwMacro):
+                q.macros["dd_cw"] = DDCwMacro()
+            q.macros["dd_cw"].rabi_frequency = r["rabi_frequency"]
+            q.macros["dd_cw"].lock_axis = r["lock_axis"]
+            q.macros["dd_cw"].rotary_echo = bool(r["rotary_echo"])
+            q.T2dd_cw = r["T1rho_avg"]
+            # Diagnostics
+            prefix = f"dd_cw_{r['lock_axis']}"
             q.extras[f"{prefix}_rabi_frequency"] = r["rabi_frequency"]
             q.extras[f"{prefix}_amplitude_scale"] = r["amplitude_scale"]
-            q.extras[f"{prefix}_T1rho_avg"] = r["T1rho_avg"]
+            q.extras[f"{prefix}_T2_avg"] = r["T1rho_avg"]
             for case, T in r["T1rho"].items():
-                q.extras[f"{prefix}_T1rho_{case}"] = T
+                q.extras[f"{prefix}_T2_{case}"] = T
 
 
 # %% {Save_results}
