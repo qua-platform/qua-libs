@@ -147,8 +147,8 @@ def compute_fft_diagnostics(
     valid = np.isfinite(peak_freq_per_slice) & (peak_amp_per_slice > 0)
     f_center = float(np.mean(freqs_hz))
     f_res_est = f_center
-    omega_est = np.pi / 200.0  # fallback
-    f_omega_est = omega_est / (2.0 * np.pi)
+    omega_est = np.nan  # stays NaN unless the marginalised fit succeeds
+    f_omega_est = np.nan
 
     if np.sum(valid) >= 1:
         w = peak_amp_per_slice[valid]
@@ -259,7 +259,6 @@ def _estimate_f_res_and_omega_from_chevron(
     state_2d: np.ndarray,
     freqs_hz: np.ndarray,
     durations_ns: np.ndarray,
-    nominal_freq_hz: float,
 ) -> Tuple[float, float, float]:
     """Estimate f_res, Ω, and γ from a Rabi chevron.
 
@@ -280,14 +279,14 @@ def _estimate_f_res_and_omega_from_chevron(
     """
     n_freqs, n_dur = state_2d.shape
     if n_freqs < 3 or n_dur < 4:
-        return nominal_freq_hz, np.pi / 200.0, 0.0
+        return np.nan, np.nan, np.nan
 
     diag = compute_fft_diagnostics(state_2d, freqs_hz, durations_ns)
     f_res_est = diag["f_res_est"]
     omega_est = diag["omega_est"]
     valid = np.isfinite(diag["t_pi_per_freq"]) & (diag["t_pi_per_freq"] > 4)
     if not np.any(valid) or not (freqs_hz.min() <= f_res_est <= freqs_hz.max()):
-        return nominal_freq_hz, np.pi / 200.0, 0.0
+        return np.nan, np.nan, np.nan
 
     # ── γ estimate from Lorentzian HWHM at resonance ─────────────────────
     gamma_est = 0.0
@@ -344,18 +343,17 @@ def _fft_analyse_single_qubit(
     state_2d: np.ndarray,
     freqs_hz: np.ndarray,
     durations_ns: np.ndarray,
-    nominal_freq_hz: float,
 ) -> Dict[str, float]:
     """Analyse one qubit's chevron via per-slice FFT."""
     f_min, f_max = float(freqs_hz.min()), float(freqs_hz.max())
     dur_min, dur_max = float(durations_ns.min()), float(durations_ns.max())
 
     try:
-        f_res, omega, gamma = _estimate_f_res_and_omega_from_chevron(state_2d, freqs_hz, durations_ns, nominal_freq_hz)
+        f_res, omega, gamma = _estimate_f_res_and_omega_from_chevron(state_2d, freqs_hz, durations_ns)
     except Exception as exc:
         _logger.warning("FFT analysis failed: %s", exc)
         return {
-            "optimal_frequency": nominal_freq_hz,
+            "optimal_frequency": np.nan,
             "optimal_duration": np.nan,
             "rabi_frequency": np.nan,
             "decay_rate": np.nan,
@@ -395,11 +393,8 @@ def fit_raw_data(ds: xr.Dataset, node: QualibrationNode) -> Tuple[xr.Dataset, Di
         state_2d = ds.state.sel(qubit=qname, drop=True).transpose("detuning", "pulse_duration").values.astype(float)
 
         freqs_hz = _get_drive_frequencies_hz(ds, qubit) if qubit else np.asarray(ds.detuning.values, dtype=float)
-        nominal_freq = (
-            getattr(qubit.xy, "intermediate_frequency", float(freqs_hz.mean())) if qubit else float(freqs_hz.mean())
-        )
 
-        result = _fft_analyse_single_qubit(state_2d, freqs_hz, durations_ns, nominal_freq)
+        result = _fft_analyse_single_qubit(state_2d, freqs_hz, durations_ns)
 
         fp = FitParameters(
             optimal_frequency=result["optimal_frequency"],
