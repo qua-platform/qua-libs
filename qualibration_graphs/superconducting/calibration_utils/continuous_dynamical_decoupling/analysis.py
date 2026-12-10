@@ -94,14 +94,14 @@ def fit_spin_lock_data(
     max_relative_T1rho_loss: float = 0.05,
     uncertainty_margin_sigma: float = 1.0,
 ) -> Tuple[xr.Dataset, Dict[str, SpinLockFitParameters]]:
-    """Fit a signal with dims (qubit, case, rabi_frequency, point) (rabi_frequency in MHz) and a time coordinate with
+    """Fit a signal with dims (qubit, initial_state, rabi_frequency, point) (rabi_frequency in MHz) and a time coordinate with
     the same dims, in ns.
 
     Every curve is fitted to a * exp(-(t / T1rho)^alpha) + floor with its own floor: the settled level moves with the
     drive power (#103 on qC1), so a shared floor would bias the strong-drive curves. The cases are combined as an
     average decay rate, and Omega is selected on that average.
     """
-    signal = signal.transpose("qubit", "case", "rabi_frequency", "point")
+    signal = signal.transpose("qubit", "initial_state", "rabi_frequency", "point")
     n_q, n_c, n_f, _ = signal.shape
     keys = ("offset", "offset_error", "amplitude", "T1rho", "T1rho_error", "alpha", "alpha_error")
     out = {k: np.full((n_q, n_c, n_f), np.nan) for k in keys}
@@ -119,7 +119,7 @@ def fit_spin_lock_data(
             a, T, al, off = (out[k][iq, ic][:, None] for k in ("amplitude", "T1rho", "alpha", "offset"))
             fit_curve[iq, ic] = a * np.exp(-((t / T) ** al)) + off
 
-    dims3 = ["qubit", "case", "rabi_frequency"]
+    dims3 = ["qubit", "initial_state", "rabi_frequency"]
     ds_fit = xr.Dataset(
         {k: (dims3, v, {"units": "ns"} if k.startswith("T1rho") else {}) for k, v in out.items()},
         coords=signal.coords,
@@ -131,8 +131,8 @@ def fit_spin_lock_data(
     # Average over cases of the decay RATE (what an arbitrary state sees), with its propagated error
     rate = 1 / ds_fit.T1rho
     rate_err = ds_fit.T1rho_error / ds_fit.T1rho**2
-    rate_avg = rate.mean("case", skipna=False)
-    rate_avg_err = np.sqrt((rate_err**2).sum("case", skipna=False)) / n_c
+    rate_avg = rate.mean("initial_state", skipna=False)
+    rate_avg_err = np.sqrt((rate_err**2).sum("initial_state", skipna=False)) / n_c
     ds_fit["T1rho_avg"] = 1 / rate_avg
     ds_fit["T1rho_avg_error"] = rate_avg_err / rate_avg**2
     ds_fit.T1rho_avg.attrs = {"long_name": "state-averaged T1rho, 1 / mean(1 / T1rho)", "units": "ns"}
@@ -145,7 +145,7 @@ def _select_rabi_frequency(ds_fit: xr.Dataset, max_loss: float, margin_sigma: fl
     T, T_err = ds_fit.T1rho_avg, ds_fit.T1rho_avg_error
     ds_fit["valid"] = np.isfinite(T) & np.isfinite(T_err) & (T_err < T)
     f_mhz = ds_fit.rabi_frequency.values
-    cases = [str(c) for c in ds_fit.case.values]
+    cases = [str(c) for c in ds_fit.initial_state.values]
     lock_axis = str(ds_fit.lock_axis.values) if "lock_axis" in ds_fit.coords else "y"
     echo = bool(ds_fit.rotary_echo.values) if "rotary_echo" in ds_fit.coords else False
     coords = {"qubit": ds_fit.qubit.values}
@@ -176,13 +176,15 @@ def _select_rabi_frequency(ds_fit: xr.Dataset, max_loss: float, margin_sigma: fl
             amplitude_scale=float(sel.amplitude_scale) if "amplitude_scale" in sel.coords else np.nan,
             T1rho_avg=1e-9 * float(sel.T1rho_avg),
             T1rho_avg_error=1e-9 * float(sel.T1rho_avg_error),
-            T1rho={c: 1e-9 * float(sel.T1rho.sel(case=c)) for c in cases},
-            T1rho_error={c: 1e-9 * float(sel.T1rho_error.sel(case=c)) for c in cases},
-            alpha={c: float(sel.alpha.sel(case=c)) for c in cases},
+            T1rho={c: 1e-9 * float(sel.T1rho.sel(initial_state=c)) for c in cases},
+            T1rho_error={c: 1e-9 * float(sel.T1rho_error.sel(initial_state=c)) for c in cases},
+            alpha={c: float(sel.alpha.sel(initial_state=c)) for c in cases},
             rabi_frequency_best=1e6 * float(f_mhz[i_best]),
             T1rho_avg_best=1e-9 * float(Tq[i_best]) if ok else np.nan,
             at_boundary=ok and n > 1 and (i_best == n - 1 or i_sel == 0),
-            floor_shifted={c: [1e6 * float(x) for x in f_mhz[f.floor_shifted.sel(case=c).values]] for c in cases},
+            floor_shifted={
+                c: [1e6 * float(x) for x in f_mhz[f.floor_shifted.sel(initial_state=c).values]] for c in cases
+            },
             success=ok,
         )
     ds_fit["rabi_frequency_selected"] = xr.DataArray(sel_list, coords=coords)

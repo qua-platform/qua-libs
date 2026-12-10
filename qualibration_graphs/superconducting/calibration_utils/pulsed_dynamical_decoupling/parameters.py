@@ -39,7 +39,7 @@ class DDTauSequenceParameters(GroupParameters):
     """Longest tau when tau_ns is None. Default is 2000."""
     num_taus: int = 10
     """Number of tau values when tau_ns is None. Default is 10."""
-    states: List[Literal["parallel", "perpendicular"]] = ["parallel", "perpendicular"]
+    initial_states: List[Literal["parallel", "perpendicular"]] = ["parallel", "perpendicular"]
     """Initial states, relative to the sequence's reference axis (CPMG: its pulse axis y; XY4/8/16: x, the axis of
     the first pulse): "parallel" = superposition along that axis, "perpendicular" = along the other equator axis.
     Both run in the same job and tau is selected on their average decay rate. Default is both."""
@@ -107,7 +107,32 @@ def restore_parameter_groups(parameters) -> None:
         value = getattr(parameters, name, None)
         group = field.annotation
         if isinstance(value, dict) and isinstance(group, type) and issubclass(group, BaseModel):
+            value = dict(value)
+            for old in LEGACY_INITIAL_STATE_NAMES:  # runs saved before the rename to initial_states
+                if f"{old}s" in value and "initial_states" not in value:
+                    value["initial_states"] = value.pop(f"{old}s")
             setattr(parameters, name, group.model_validate(value))
+
+
+#: Names the initial-state axis had before it became "initial_state" (06c: "state", 06d: "case").
+LEGACY_INITIAL_STATE_NAMES = ("state", "case")
+
+
+def rename_legacy_initial_state(ds):
+    """Rename a loaded dataset's old initial-state axis ("state" or "case") to "initial_state"; other data unchanged.
+
+    A measured qubit state saved as the data variable "state" is not a dimension, so it is left alone.
+    """
+    if ds is None:
+        return ds
+    if "initial_state" not in ds.dims:
+        for old in LEGACY_INITIAL_STATE_NAMES:
+            if old in ds.dims:
+                ds = ds.rename({old: "initial_state"})
+                break
+    if "qubit_state" in ds.data_vars and "state" not in ds.data_vars:  # one 06c version saved the measured state so
+        ds = ds.rename({"qubit_state": "state"})
+    return ds
 
 
 def get_tau_values(node_parameters: Parameters) -> np.ndarray:
@@ -176,9 +201,9 @@ def prep_operation(name: str, state: str) -> str:
 
 def get_tau_sweep_schedule(node_parameters: Parameters, qubits) -> dict:
     """Compute the sweep: tau values, blocks per point, prep pulse per state and pi-pulse lengths."""
-    if not node_parameters.sequence.states:
+    if not node_parameters.sequence.initial_states:
         raise ValueError("At least one state is needed.")
-    states = [st for st in STATES if st in node_parameters.sequence.states]
+    states = [st for st in STATES if st in node_parameters.sequence.initial_states]
     sequence = get_dd_sequence(node_parameters.sequence.sequence)
     prep_ops = {st: prep_operation(sequence.name, st) for st in states}
     p = sequence.pulses_per_block

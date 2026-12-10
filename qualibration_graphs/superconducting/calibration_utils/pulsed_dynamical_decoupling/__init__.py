@@ -1,6 +1,7 @@
 from .parameters import (
     Parameters,
     prep_operation,
+    rename_legacy_initial_state,
     restore_parameter_groups,
     get_tau_values,
     get_tau_sweep_schedule,
@@ -19,6 +20,7 @@ from .plotting import plot_tau_decay_curves, plot_t2_vs_tau, plot_tau_noise_spec
 __all__ = [
     "Parameters",
     "prep_operation",
+    "rename_legacy_initial_state",
     "restore_parameter_groups",
     "get_tau_values",
     "get_tau_sweep_schedule",

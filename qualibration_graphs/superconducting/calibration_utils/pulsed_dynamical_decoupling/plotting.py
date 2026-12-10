@@ -16,7 +16,7 @@ STATE_STYLE = {"parallel": dict(fmt="o-"), "perpendicular": dict(fmt="s--")}
 
 def plot_tau_decay_curves(ds_fit: xr.Dataset, qubits: List[AnyTransmon], state: str):
     """Normalized coherence vs total evolution time for one state, one curve per tau, with the fits."""
-    ds = ds_fit.sel(state=state)
+    ds = ds_fit.sel(initial_state=state)
     grid = QubitGrid(ds, [q.grid_location for q in qubits])
     tau = ds.tau.values
     colors = colormaps["viridis"](np.linspace(0, 0.9, len(tau)))
@@ -47,8 +47,8 @@ def plot_t2_vs_tau(ds_fit: xr.Dataset, qubits: List[AnyTransmon]):
         name = qubit["qubit"]
         fit = ds_fit.sel(qubit=name)
         tau = fit.tau.values
-        for st in fit.state.values:
-            c = fit.sel(state=st)
+        for st in fit.initial_state.values:
+            c = fit.sel(initial_state=st)
             ax.errorbar(
                 tau,
                 1e-3 * c.T2,

@@ -50,7 +50,7 @@ class SpinLockParameters(GroupParameters):
     ~1 MHz the lock barely helps; the drive power grows as Omega^2. Default is [1, 2, 4, 6, 8]."""
     lock_axis: Literal["x", "y"] = "y"
     """Equator axis of the lock drive. Default is "y"."""
-    cases: List[Literal["parallel", "perpendicular"]] = ["parallel", "perpendicular"]
+    initial_states: List[Literal["parallel", "perpendicular"]] = ["parallel", "perpendicular"]
     """Initial state relative to the lock axis. Both are needed for the average over states. Default is both."""
     rotary_echo: bool = True
     """Flip the drive phase by 180 deg halfway through the lock, refocusing static drive-amplitude errors and the
@@ -114,7 +114,7 @@ def pi_pulse_area(qubit, pi_operation: str = "x180") -> float:
 
 def _check_operations(node_parameters: Parameters, qubit) -> None:
     lock = node_parameters.lock
-    needed = {lock.lock_operation, lock.pi_operation} | {prep_operation(lock.lock_axis, c) for c in lock.cases}
+    needed = {lock.lock_operation, lock.pi_operation} | {prep_operation(lock.lock_axis, c) for c in lock.initial_states}
     missing = sorted(op for op in needed if op not in qubit.xy.operations)
     if missing:
         raise ValueError(f"{qubit.name}: operations {missing} are not defined.")
@@ -185,9 +185,9 @@ def get_spin_lock_schedule(node_parameters: Parameters, qubits) -> dict:
     values are sorted from the weakest to the strongest drive (the order in which they run); values above the lowest
     reachable maximum among the qubits are dropped (listed in dropped_rabi_frequencies_mhz)."""
     lock = node_parameters.lock
-    if not lock.cases:
+    if not lock.initial_states:
         raise ValueError("At least one case is needed.")
-    cases = [c for c in CASES if c in lock.cases]
+    cases = [c for c in CASES if c in lock.initial_states]
     # Shared Omega list: drop values above the lowest reachable maximum among the qubits
     omega_max = min(max_rabi_frequency_mhz(node_parameters, q) for q in qubits)
     requested = sorted(float(f) for f in lock.rabi_frequencies_mhz)
@@ -246,14 +246,14 @@ def mean_square_drive(schedule: dict, qubits) -> dict:
 
 
 def assign_spin_lock_coords(ds, schedule: dict):
-    """Attach coordinates to a dataset with dims (qubit, case, rabi_frequency, point): the lock duration (ns), shaped
-    (qubit, case, rabi_frequency, point) for the per-curve fit, and the amplitude scales."""
+    """Attach coordinates to a dataset with dims (qubit, initial_state, rabi_frequency, point): the lock duration (ns), shaped
+    (qubit, initial_state, rabi_frequency, point) for the per-curve fit, and the amplitude scales."""
     names = [str(q) for q in ds.qubit.values]
-    cases = [str(c) for c in ds.case.values]
+    cases = [str(c) for c in ds.initial_state.values]
     t = np.array([4.0 * schedule["durations_cc"][c] for c in cases])  # (case, rabi_frequency, point)
     return ds.assign_coords(
         time=(
-            ("qubit", "case", "rabi_frequency", "point"),
+            ("qubit", "initial_state", "rabi_frequency", "point"),
             np.broadcast_to(t, (len(names),) + t.shape).copy(),
             {"long_name": "lock duration", "units": "ns"},
         ),

@@ -141,19 +141,21 @@ def test_coords_shape_matches_fit():
     sch = get_spin_lock_schedule(_params(rabi_frequencies_mhz=[1.0, 2.0]), [q])
     n = sch["durations_cc"]["parallel"].shape[1]
     ds = xr.Dataset(
-        {"I": (("qubit", "case", "rabi_frequency", "point"), np.zeros((1, 2, 2, n)))},
-        coords={"qubit": ["q1"], "case": sch["cases"], "rabi_frequency": [1.0, 2.0], "point": range(n)},
+        {"I": (("qubit", "initial_state", "rabi_frequency", "point"), np.zeros((1, 2, 2, n)))},
+        coords={"qubit": ["q1"], "initial_state": sch["cases"], "rabi_frequency": [1.0, 2.0], "point": range(n)},
     )
     ds = assign_spin_lock_coords(ds, sch)
     assert ds.time.shape == (1, 2, 2, n) and ds.amplitude_scale.shape == (1, 2)
-    np.testing.assert_allclose(ds.time.sel(case="perpendicular").values[0], 4 * sch["durations_cc"]["perpendicular"])
+    np.testing.assert_allclose(
+        ds.time.sel(initial_state="perpendicular").values[0], 4 * sch["durations_cc"]["perpendicular"]
+    )
 
 
 # --- Fit and selection ----------------------------------------------------------------------------------------------
 
 
 def _synthetic(T_par, T_perp, floors=None, noise=0.001, seed=0):
-    """Signal (qubit, case, rabi_frequency, point) with per-case T1rho and optional per-Omega floor offsets."""
+    """Signal (qubit, initial_state, rabi_frequency, point) with per-case T1rho and optional per-Omega floor offsets."""
     rng = np.random.default_rng(seed)
     f = np.array([0.5, 1.0, 2.0, 4.0, 8.0])
     t = np.linspace(0, 4 * max(max(T_par), max(T_perp)), 40)
@@ -162,13 +164,16 @@ def _synthetic(T_par, T_perp, floors=None, noise=0.001, seed=0):
     y = y + noise * rng.standard_normal(y.shape)
     return xr.DataArray(
         y[None],
-        dims=("qubit", "case", "rabi_frequency", "point"),
+        dims=("qubit", "initial_state", "rabi_frequency", "point"),
         coords={
             "qubit": ["q1"],
-            "case": ["parallel", "perpendicular"],
+            "initial_state": ["parallel", "perpendicular"],
             "rabi_frequency": f,
             "point": range(len(t)),
-            "time": (("qubit", "case", "rabi_frequency", "point"), np.broadcast_to(t, (1, 2, len(f), len(t))).copy()),
+            "time": (
+                ("qubit", "initial_state", "rabi_frequency", "point"),
+                np.broadcast_to(t, (1, 2, len(f), len(t))).copy(),
+            ),
         },
     )
 
@@ -198,16 +203,16 @@ def test_per_curve_floor_is_not_biased_by_drive_dependent_level():
     T = [10e3, 20e3, 40e3, 50e3, 55e3]
     floors = [0, 0, 0.05, 0.05, 0.08]
     ds_fit, res = fit_spin_lock_data(_synthetic(T, T, floors=floors))
-    np.testing.assert_allclose(ds_fit.T1rho.sel(qubit="q1", case="parallel").values, T, rtol=0.1)
+    np.testing.assert_allclose(ds_fit.T1rho.sel(qubit="q1", initial_state="parallel").values, T, rtol=0.1)
     # Flagged for information, but still used
     assert res["q1"].floor_shifted["parallel"]
     assert res["q1"].rabi_frequency_best == pytest.approx(8e6)
 
 
 def test_single_case_average_equals_that_case():
-    sig = _synthetic([10e3, 20e3, 40e3, 50e3, 55e3], [10e3] * 5).sel(case=["parallel"])
+    sig = _synthetic([10e3, 20e3, 40e3, 50e3, 55e3], [10e3] * 5).sel(initial_state=["parallel"])
     ds_fit, res = fit_spin_lock_data(sig)
     np.testing.assert_allclose(
-        ds_fit.T1rho_avg.sel(qubit="q1").values, ds_fit.T1rho.sel(qubit="q1", case="parallel").values
+        ds_fit.T1rho_avg.sel(qubit="q1").values, ds_fit.T1rho.sel(qubit="q1", initial_state="parallel").values
     )
     assert res["q1"].cases == ["parallel"]

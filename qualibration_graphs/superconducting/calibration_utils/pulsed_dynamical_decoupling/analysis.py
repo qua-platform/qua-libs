@@ -142,22 +142,24 @@ def fit_dd_tau_data(
     pi_length_ns: Optional[Dict[str, float]] = None,
     fit_noise_spectrum: bool = True,
 ) -> Tuple[xr.Dataset, Dict[str, TauFitParameters]]:
-    """Fit a signal with dims (qubit, state, tau, point) and a time coordinate (qubit, tau, point) in ns, then select
+    """Fit a signal with dims (qubit, initial_state, tau, point) and a time coordinate (qubit, tau, point) in ns, then select
     tau on the state-averaged T2. A signal without a state dim is treated as a single "parallel" state.
 
     Each state is fitted with fit_shared_floor_curves. The states are combined as an average decay rate,
     T2_avg = 1 / mean(1 / T2), which is what an arbitrary equator state sees.
 
     With pi_length_ns (per qubit), the first-order dephasing noise spectrum is added (see add_tau_noise_spectrum)."""
-    if "state" not in signal.dims:
-        signal = signal.expand_dims(state=["parallel"])
-    states = [str(x) for x in signal.state.values]
-    ds_fit = xr.concat([fit_shared_floor_curves(signal.sel(state=st), "tau") for st in states], dim="state")
-    ds_fit = ds_fit.assign_coords(state=states)
+    if "initial_state" not in signal.dims:
+        signal = signal.expand_dims(initial_state=["parallel"])
+    states = [str(x) for x in signal.initial_state.values]
+    ds_fit = xr.concat(
+        [fit_shared_floor_curves(signal.sel(initial_state=st), "tau") for st in states], dim="initial_state"
+    )
+    ds_fit = ds_fit.assign_coords(initial_state=states)
     rate = 1 / ds_fit.T2
     rate_err = ds_fit.T2_error / ds_fit.T2**2
-    rate_avg = rate.mean("state", skipna=False)
-    rate_avg_err = np.sqrt((rate_err**2).sum("state", skipna=False)) / len(states)
+    rate_avg = rate.mean("initial_state", skipna=False)
+    rate_avg_err = np.sqrt((rate_err**2).sum("initial_state", skipna=False)) / len(states)
     ds_fit["T2_avg"] = 1 / rate_avg
     ds_fit["T2_avg_error"] = rate_avg_err / rate_avg**2
     ds_fit.T2_avg.attrs = {"long_name": "state-averaged T2, 1 / mean(1 / T2)", "units": "ns"}
@@ -183,8 +185,8 @@ def add_tau_noise_spectrum(
     reported in noise_model. Without pi_length_ns all noise variables are NaN.
     """
     qubits = ds_fit.qubit.values
-    state = "parallel" if "parallel" in ds_fit.state.values else ds_fit.state.values[0]
-    s = ds_fit.sel(state=state)
+    state = "parallel" if "parallel" in ds_fit.initial_state.values else ds_fit.initial_state.values[0]
+    s = ds_fit.sel(initial_state=state)
     t_pi = xr.DataArray(
         [float(pi_length_ns[q]) if pi_length_ns and q in pi_length_ns else np.nan for q in qubits],
         coords={"qubit": qubits},
@@ -375,9 +377,9 @@ def _select_tau(ds_fit: xr.Dataset, max_loss: float, margin_sigma: float):
     selection is the longest tau whose averaged T2 is within max_loss (relative) of the best, allowing margin_sigma
     standard errors of that tau's own value. A tau with a floor shift in any state is excluded."""
     T, T_err = ds_fit.T2_avg, ds_fit.T2_avg_error
-    ds_fit["valid"] = np.isfinite(T) & np.isfinite(T_err) & (T_err < T) & ~ds_fit.floor_shifted.any("state")
+    ds_fit["valid"] = np.isfinite(T) & np.isfinite(T_err) & (T_err < T) & ~ds_fit.floor_shifted.any("initial_state")
     sequence = str(ds_fit.sequence.values) if "sequence" in ds_fit.coords else "CPMG"
-    states = [str(x) for x in ds_fit.state.values]
+    states = [str(x) for x in ds_fit.initial_state.values]
     tau = ds_fit.tau.values
     coords = {"qubit": ds_fit.qubit.values}
     tau_sel, tau_best, success = [], [], []
@@ -404,9 +406,9 @@ def _select_tau(ds_fit: xr.Dataset, max_loss: float, margin_sigma: float):
             tau_opt=1e-9 * float(tau[i_sel]),
             T2_avg=1e-9 * float(sel.T2_avg),
             T2_avg_error=1e-9 * float(sel.T2_avg_error),
-            T2={st: 1e-9 * float(sel.T2.sel(state=st)) for st in states},
-            T2_error={st: 1e-9 * float(sel.T2_error.sel(state=st)) for st in states},
-            alpha={st: float(sel.alpha.sel(state=st)) for st in states},
+            T2={st: 1e-9 * float(sel.T2.sel(initial_state=st)) for st in states},
+            T2_error={st: 1e-9 * float(sel.T2_error.sel(initial_state=st)) for st in states},
+            alpha={st: float(sel.alpha.sel(initial_state=st)) for st in states},
             tau_best=1e-9 * float(tau[i_best]),
             T2_avg_best=1e-9 * float(Tq[i_best]) if ok else np.nan,
             at_boundary=ok and _at_edge(i_best, i_sel, len(tau)),
@@ -420,7 +422,7 @@ def _select_tau(ds_fit: xr.Dataset, max_loss: float, margin_sigma: float):
             },
             noise_model=str(f.noise_model.values) if "noise_model" in f else "none",
             floor_shifted_tau={
-                st: [1e-9 * float(t) for t in tau[f.floor_shifted.sel(state=st).values]] for st in states
+                st: [1e-9 * float(t) for t in tau[f.floor_shifted.sel(initial_state=st).values]] for st in states
             },
             success=ok,
         )

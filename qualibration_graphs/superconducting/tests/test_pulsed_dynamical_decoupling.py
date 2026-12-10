@@ -16,7 +16,12 @@ from calibration_utils.pulsed_dynamical_decoupling import (  # noqa: E402
     get_tau_sweep_schedule,
     get_tau_values,
 )
-from calibration_utils.pulsed_dynamical_decoupling.parameters import Parameters  # noqa: E402
+from calibration_utils.pulsed_dynamical_decoupling.analysis import fit_tau_raw_data  # noqa: E402
+from calibration_utils.pulsed_dynamical_decoupling.parameters import (  # noqa: E402
+    Parameters,
+    rename_legacy_initial_state,
+    restore_parameter_groups,
+)
 from quam_builder.architecture.superconducting.custom_gates.dynamical_decoupling import (  # noqa: E402
     dd_block_steps,
     get_dd_sequence,
@@ -92,7 +97,40 @@ def _synthetic(T2_ns, alpha=1.0, floor=None, noise=0.003, seed=0):
 def test_fit_recovers_T2_per_tau():
     T2 = [40e3, 42e3, 41e3, 38e3, 30e3, 20e3, 12e3]
     ds_fit, _ = fit_dd_tau_data(_synthetic(T2))
-    np.testing.assert_allclose(ds_fit.T2.sel(qubit="q1", state="parallel").values, T2, rtol=0.1)
+    np.testing.assert_allclose(ds_fit.T2.sel(qubit="q1", initial_state="parallel").values, T2, rtol=0.1)
+
+
+def test_state_discrimination_reads_the_measured_state():
+    """With use_state_discrimination the measured "state" sits next to the "initial_state" axis."""
+    T2 = [40e3, 42e3, 41e3, 38e3, 30e3, 20e3, 12e3]
+    one = _synthetic(T2)
+    signal = xr.concat(
+        [one, one], dim=xr.DataArray(["parallel", "perpendicular"], dims="initial_state", name="initial_state")
+    )
+    ds = xr.Dataset({"state": signal})
+    p = Parameters()
+    p.use_state_discrimination = True
+    p.visualization.show_noise_spectrum = False
+    node = SimpleNamespace(parameters=p, namespace={"qubits": [_qubit("q1")]})
+    ds_fit, fit_results = fit_tau_raw_data(ds, node)
+    np.testing.assert_allclose(ds_fit.T2.sel(qubit="q1", initial_state="perpendicular").values, T2, rtol=0.1)
+    assert "state" not in ds_fit.dims and "state" not in ds_fit.coords  # only the initial_state axis
+    assert "q1" in fit_results
+
+
+@pytest.mark.parametrize("old", ["state", "case"])
+def test_runs_saved_with_the_old_axis_name_still_load(old):
+    """06c runs saved the initial-state axis as "state", 06d runs as "case"; both load as "initial_state"."""
+    ds = xr.Dataset({"I": ((old, "point"), np.zeros((2, 3)))}, coords={old: ["parallel", "perpendicular"]})
+    assert list(rename_legacy_initial_state(ds).initial_state.values) == ["parallel", "perpendicular"]
+    # A measured qubit state saved as the data variable "state" is not an axis and stays as it is
+    new = xr.Dataset({"state": (("initial_state", "point"), np.zeros((2, 3)))})
+    assert rename_legacy_initial_state(new) is new
+
+    p = Parameters()
+    p.sequence = {**p.sequence.model_dump(exclude={"initial_states"}), f"{old}s": ["parallel"]}
+    restore_parameter_groups(p)
+    assert p.sequence.initial_states == ["parallel"]
 
 
 def test_selection_is_longest_tau_within_loss():
@@ -120,9 +158,11 @@ def test_floor_shift_is_excluded():
     T2 = [40e3, 40e3, 40e3, 40e3, 30e3, 20e3, 12e3]
     floor = [0.15, 0, 0, 0, 0, 0, 0]  # shortest tau settles elsewhere (leakage/heating)
     ds_fit, res = fit_dd_tau_data(_synthetic(T2, floor=floor, noise=0.001))
-    assert bool(ds_fit.floor_shifted.sel(qubit="q1", state="parallel").values[0])
+    assert bool(ds_fit.floor_shifted.sel(qubit="q1", initial_state="parallel").values[0])
     assert res["q1"].floor_shifted_tau["parallel"] == [pytest.approx(16e-9)]
-    assert float(ds_fit.floor_shift.sel(qubit="q1", state="parallel").isel(tau=0)) == pytest.approx(0.15, abs=0.02)
+    assert float(ds_fit.floor_shift.sel(qubit="q1", initial_state="parallel").isel(tau=0)) == pytest.approx(
+        0.15, abs=0.02
+    )
 
 
 def test_slow_decay_short_span_uses_shared_floor():
@@ -134,7 +174,7 @@ def test_slow_decay_short_span_uses_shared_floor():
     y = 0.5 * np.exp(-t[None, :] / np.asarray(T2)[:, None]) + 0.5
     sig = sig.copy(data=(y + 0.003 * np.random.default_rng(1).standard_normal(y.shape))[None])
     ds_fit, _ = fit_dd_tau_data(sig)
-    f = ds_fit.sel(qubit="q1", state="parallel")
+    f = ds_fit.sel(qubit="q1", initial_state="parallel")
     np.testing.assert_allclose(f.T2.values[:3], 40e3, rtol=0.15)
     assert np.all(f.T2_error.values[:3] < 0.15 * 40e3)
 
@@ -169,7 +209,7 @@ def test_shifted_curve_does_not_bias_shared_floor():
     T2 = [40e3, 40e3, 40e3, 40e3, 30e3, 20e3, 12e3]
     floor = [0.15, 0, 0, 0, 0, 0, 0]
     ds_fit, res = fit_dd_tau_data(_synthetic(T2, floor=floor, noise=0.001))
-    f = ds_fit.sel(qubit="q1", state="parallel")
+    f = ds_fit.sel(qubit="q1", initial_state="parallel")
     assert float(f.offset.isel(tau=1)) == pytest.approx(0.5, abs=0.01)  # shared floor of the clean curves
     assert float(f.offset.isel(tau=0)) == pytest.approx(0.65, abs=0.02)  # shifted curve keeps its own floor
     np.testing.assert_allclose(f.T2.values[1:], T2[1:], rtol=0.1)
@@ -192,7 +232,7 @@ def test_schedule_records_states_and_checks_operation():
     q = _qubit(ops=("x90", "x180", "y180"))  # no y90: the perpendicular CPMG state cannot be prepared
     with pytest.raises(ValueError, match="y90"):
         get_tau_sweep_schedule(_params(), [q])
-    assert get_tau_sweep_schedule(_params(states=["parallel"]), [q])["states"] == ["parallel"]
+    assert get_tau_sweep_schedule(_params(initial_states=["parallel"]), [q])["states"] == ["parallel"]
     sch = get_tau_sweep_schedule(_params(), [_qubit()])
     assert sch["states"] == ["parallel", "perpendicular"] and sch["reference_axis"] == "y"
     assert sch["prep_operations"] == {"parallel": "x90", "perpendicular": "y90"}
@@ -201,8 +241,10 @@ def test_schedule_records_states_and_checks_operation():
 def test_average_over_states_is_harmonic_and_drives_selection():
     T_par = [40e3, 40e3, 40e3, 36e3, 30e3, 20e3, 12e3]
     T_perp = [10e3, 20e3, 30e3, 34e3, 30e3, 20e3, 12e3]  # CPMG-like: pulse errors at short tau
-    sig = xr.concat([_synthetic(T_par, noise=0.001), _synthetic(T_perp, noise=0.001, seed=1)], dim="state")
-    sig = sig.assign_coords(state=["parallel", "perpendicular"]).transpose("qubit", "state", "tau", "point")
+    sig = xr.concat([_synthetic(T_par, noise=0.001), _synthetic(T_perp, noise=0.001, seed=1)], dim="initial_state")
+    sig = sig.assign_coords(initial_state=["parallel", "perpendicular"]).transpose(
+        "qubit", "initial_state", "tau", "point"
+    )
     ds_fit, res = fit_dd_tau_data(sig, max_relative_T2_loss=0.05, uncertainty_margin_sigma=0)
     expected = 2 / (1 / np.array(T_par) + 1 / np.array(T_perp))
     np.testing.assert_allclose(ds_fit.T2_avg.sel(qubit="q1").values, expected, rtol=0.1)
@@ -216,10 +258,12 @@ def test_one_outlier_curve_does_not_flag_the_others():
     T2 = [50e3, 45e3, 40e3, 40e3, 30e3, 20e3, 12e3]
     floor = [0, 0, 0, -0.3, 0, 0, 0]
     ds_fit, res = fit_dd_tau_data(_synthetic(T2, floor=floor, noise=0.001))
-    flagged = ds_fit.floor_shifted.sel(qubit="q1", state="parallel").values
+    flagged = ds_fit.floor_shifted.sel(qubit="q1", initial_state="parallel").values
     assert flagged.tolist() == [False, False, False, True, False, False, False]
     keep = [0, 1, 2, 4, 5, 6]
-    np.testing.assert_allclose(ds_fit.T2.sel(qubit="q1", state="parallel").values[keep], np.array(T2)[keep], rtol=0.15)
+    np.testing.assert_allclose(
+        ds_fit.T2.sel(qubit="q1", initial_state="parallel").values[keep], np.array(T2)[keep], rtol=0.15
+    )
 
 
 def test_noise_spectrum_recovers_power_law():

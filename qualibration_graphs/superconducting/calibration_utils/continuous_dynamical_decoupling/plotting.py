@@ -15,7 +15,7 @@ CASE_STYLE = {"parallel": dict(fmt="o-"), "perpendicular": dict(fmt="s--")}
 
 def plot_decay_curves(ds_fit: xr.Dataset, qubits: List[AnyTransmon], case: str):
     """Normalized coherence vs lock duration for one case, one curve per Rabi frequency, with the fits."""
-    ds = ds_fit.sel(case=case)
+    ds = ds_fit.sel(initial_state=case)
     grid = QubitGrid(ds, [q.grid_location for q in qubits])
     f_mhz = ds.rabi_frequency.values
     colors = colormaps["viridis"](np.linspace(0, 0.9, len(f_mhz)))
@@ -46,8 +46,8 @@ def plot_t1rho_vs_rabi(ds_fit: xr.Dataset, qubits: List[AnyTransmon]):
         name = qubit["qubit"]
         fit = ds_fit.sel(qubit=name)
         f = fit.rabi_frequency.values
-        for case in fit.case.values:
-            c = fit.sel(case=case)
+        for case in fit.initial_state.values:
+            c = fit.sel(initial_state=case)
             ax.errorbar(
                 f,
                 1e-3 * c.T1rho,

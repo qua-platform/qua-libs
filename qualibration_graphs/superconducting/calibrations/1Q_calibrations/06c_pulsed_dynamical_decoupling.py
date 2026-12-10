@@ -14,6 +14,7 @@ from quam_config import Quam
 from quam_builder.architecture.superconducting.custom_gates import DDMacro
 from quam_builder.architecture.superconducting.custom_gates.dynamical_decoupling import get_dd_sequence, play_dd_blocks
 from calibration_utils.pulsed_dynamical_decoupling import (
+    rename_legacy_initial_state,
     restore_parameter_groups,
     Parameters,
     get_tau_sweep_schedule,
@@ -78,7 +79,7 @@ def custom_param(node: QualibrationNode[Parameters, Quam]):
     # node.parameters.qubits = ["q1", "q2"]
     # node.parameters.sequence.sequence = "XY4"
     # node.parameters.sequence.tau_ns = [16, 32, 64, 128, 256, 512]
-    # node.parameters.sequence.states = ["parallel"]
+    # node.parameters.sequence.initial_states = ["parallel"]
     pass
 
 
@@ -104,7 +105,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     # Register the sweep axes to be added to the dataset when fetching data
     node.namespace["sweep_axes"] = {
         "qubit": xr.DataArray(qubits.get_names()),
-        "state": xr.DataArray(states, attrs={"long_name": "initial state relative to the reference axis"}),
+        "initial_state": xr.DataArray(states, attrs={"long_name": "initial state relative to the reference axis"}),
         "tau": xr.DataArray(tau_values, attrs={"long_name": "pulse half-spacing", "units": "ns"}),
         "point": xr.DataArray(range(num_points), attrs={"long_name": "decay curve point"}),
     }
@@ -210,6 +211,9 @@ def load_data(node: QualibrationNode[Parameters, Quam]):
     load_data_id = node.parameters.load_data_id
     node.load_from_id(node.parameters.load_data_id)
     restore_parameter_groups(node.parameters)  # nested groups are loaded as dicts
+    for key in ("ds_raw", "ds_fit"):  # runs saved before the axis became "initial_state"
+        if key in node.results:
+            node.results[key] = rename_legacy_initial_state(node.results[key])
     node.parameters.load_data_id = load_data_id
     node.namespace["qubits"] = get_qubits(node)
 
@@ -235,7 +239,7 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
     """Plot the decay curves and T2 vs tau, in figures shaped by qubit.grid_location."""
     qubits = node.namespace["qubits"]
     ds_fit = node.results["ds_fit"]
-    figures = {f"decay_{st}": plot_tau_decay_curves(ds_fit, qubits, str(st)) for st in ds_fit.state.values}
+    figures = {f"decay_{st}": plot_tau_decay_curves(ds_fit, qubits, str(st)) for st in ds_fit.initial_state.values}
     figures["t2_vs_tau"] = plot_t2_vs_tau(ds_fit, qubits)
     if node.parameters.visualization.show_noise_spectrum:
         figures["noise_spectrum"] = plot_tau_noise_spectrum(ds_fit, qubits)

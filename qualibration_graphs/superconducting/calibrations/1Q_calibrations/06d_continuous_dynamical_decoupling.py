@@ -14,7 +14,7 @@ from quam_config import Quam
 from quam.components.pulses import SquarePulse
 from quam_builder.architecture.superconducting.custom_gates import DDCwMacro
 from quam_builder.architecture.superconducting.custom_gates.dynamical_decoupling import play_dd_cw_drive
-from calibration_utils.pulsed_dynamical_decoupling import restore_parameter_groups
+from calibration_utils.pulsed_dynamical_decoupling import rename_legacy_initial_state, restore_parameter_groups
 from calibration_utils.continuous_dynamical_decoupling import (
     Parameters,
     get_spin_lock_schedule,
@@ -214,7 +214,7 @@ def _fetch(job, name: str) -> np.ndarray:
 
 @node.run_action(skip_if=node.parameters.load_data_id is not None or node.parameters.simulate)
 def execute_qua_program(node: QualibrationNode[Parameters, Quam]):
-    """Run the program and stack the data into "ds_raw" with dims (qubit, case, rabi_frequency, point)."""
+    """Run the program and stack the data into "ds_raw" with dims (qubit, initial_state, rabi_frequency, point)."""
     qmm = node.machine.connect()
     config = node.machine.generate_config()
     schedule = node.namespace["schedule"]
@@ -238,15 +238,15 @@ def execute_qua_program(node: QualibrationNode[Parameters, Quam]):
                 [[_fetch(job, f"{v}{i + 1}_f{i_f}") for i_f in range(len(f_mhz))] for i in range(len(qubits))]
             ).transpose(
                 0, 2, 1, 3
-            )  # (qubit, case, rabi_frequency, point)
+            )  # (qubit, initial_state, rabi_frequency, point)
             for v in names
         }
     n_pts = next(iter(data.values())).shape[-1]
     ds = xr.Dataset(
-        {v: (("qubit", "case", "rabi_frequency", "point"), d) for v, d in data.items()},
+        {v: (("qubit", "initial_state", "rabi_frequency", "point"), d) for v, d in data.items()},
         coords={
             "qubit": qubits.get_names(),
-            "case": cases,
+            "initial_state": cases,
             "rabi_frequency": ("rabi_frequency", f_mhz, {"long_name": "lock Rabi frequency", "units": "MHz"}),
             "point": range(n_pts),
         },
@@ -261,6 +261,9 @@ def load_data(node: QualibrationNode[Parameters, Quam]):
     load_data_id = node.parameters.load_data_id
     node.load_from_id(node.parameters.load_data_id)
     restore_parameter_groups(node.parameters)  # nested groups are loaded as dicts
+    for key in ("ds_raw", "ds_fit"):  # runs saved before the axis became "initial_state"
+        if key in node.results:
+            node.results[key] = rename_legacy_initial_state(node.results[key])
     node.parameters.load_data_id = load_data_id
     node.namespace["qubits"] = get_qubits(node)
 
@@ -285,7 +288,7 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
     """Plot the decay curves of each case and T1rho vs Omega, in figures shaped by qubit.grid_location."""
     qubits = node.namespace["qubits"]
     ds_fit = node.results["ds_fit"]
-    figures = {f"decay_{case}": plot_decay_curves(ds_fit, qubits, str(case)) for case in ds_fit.case.values}
+    figures = {f"decay_{case}": plot_decay_curves(ds_fit, qubits, str(case)) for case in ds_fit.initial_state.values}
     figures["t1rho_vs_rabi"] = plot_t1rho_vs_rabi(ds_fit, qubits)
     node.results["figures"] = figures
     plt.show()
