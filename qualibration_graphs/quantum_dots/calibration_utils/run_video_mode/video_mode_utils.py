@@ -1,6 +1,8 @@
 from typing import Dict, List, Optional, Literal
 import time
 from werkzeug.serving import make_server
+import threading
+import webbrowser
 
 from quam.core import QuamRoot
 from qualibrate.core.parameters import RunnableParameters
@@ -9,8 +11,6 @@ from qua_dashboards.voltage_control import VoltageControlComponent
 from qua_dashboards.video_mode.tab_controllers import VoltageControlTabController
 from qua_dashboards.core import build_dashboard
 from qua_dashboards.virtual_gates import VirtualLayerEditor, ui_update
-import threading
-import webbrowser
 
 _DASHBOARD_THREAD: Optional[threading.Thread] = None
 _DASHBOARD_SERVER = None
