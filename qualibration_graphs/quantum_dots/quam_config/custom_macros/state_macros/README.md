@@ -61,6 +61,15 @@ every 05d run, in different units. Prefixed names avoid this, and
 also keep two selected macros from exposing the same field name in
 `MacroParameters`.
 
+Nodes 07a–07c sweep and update the initialize macro's ramp duration by field
+name. Their `init_macro_ramp_duration_name` parameter defaults to
+`ramp_duration`, the field name used by quam-builder's built-in initialize
+macros. If your initialize macro uses a prefixed field, set that parameter to
+it, e.g. `initialize_macro_ramp_duration`. 07c also reads the initialize voltage
+point from the field named by `init_macro_point_name` (default `point`); set it
+the same way, e.g. `initialize_macro_point_name` for
+`BalancedRoundTripInitializeMacro`.
+
 ## What `Parameters` Means
 
 Every `CustomStateMacro` subclass automatically exposes a `Parameters` attribute. 

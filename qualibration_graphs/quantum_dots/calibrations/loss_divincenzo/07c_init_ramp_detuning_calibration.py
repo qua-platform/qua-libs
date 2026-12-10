@@ -66,7 +66,8 @@ Figures (``node.results["figures"]``):
 
 State update:
     - The initialize macro attribute named by ``init_macro_ramp_duration_name`` (default ``ramp_duration``)
-      on each qubit pair.
+      on each qubit pair. Set this parameter to the matching field name when using a
+      custom initialize macro.
     - The detuning of the voltage point named by the macro attribute ``init_macro_point_name``
       (default ``point``).
 
