@@ -1,3 +1,6 @@
+import sys
+import time
+
 from qualibrate.core import QualibrationNode
 from quam_config import Quam
 from calibration_utils.common_utils.experiment import get_sensors
@@ -6,6 +9,7 @@ from calibration_utils.run_video_mode import (
     create_video_mode,
     get_axis_names_and_validate,
     get_quam_state_path,
+    video_mode_utils,
 )
 
 description = """
@@ -120,3 +124,22 @@ def run_video_mode(node: QualibrationNode[Parameters, Quam]):
 def save_results(node: QualibrationNode[Parameters, Quam]):
     """Save the node results and state."""
     node.save()
+
+
+# %% {Keep_alive}
+@node.run_action(skip_if=node.modes.external)
+def keep_alive(node: QualibrationNode[Parameters, Quam]):
+    """Keep a plain script run alive; the dashboard thread dies when the interpreter exits."""
+    try:
+        from IPython import get_ipython
+    except ImportError:
+        get_ipython = lambda: None
+    if hasattr(sys, "ps1") or get_ipython() is not None:
+        return  # interactive session already keeps the interpreter alive
+
+    node.log("Video Mode running. Press Ctrl+C to exit, or use shutdown button.")
+    try:
+        while video_mode_utils._DASHBOARD_THREAD is not None:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
