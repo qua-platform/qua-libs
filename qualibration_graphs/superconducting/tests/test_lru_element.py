@@ -25,6 +25,7 @@ from calibration_utils.lru_calibration.element import (  # noqa: E402
     prediction_outside_window,
     spurious_lines,
 )
+from quam_builder.architecture.superconducting.components.xy_drive import XYDriveMW  # noqa: E402
 from quam_builder.architecture.superconducting.custom_gates.lru import LRU_UPCONVERTER  # noqa: E402
 from quam_builder.architecture.superconducting.qubit import FixedFrequencyTransmon, FluxTunableTransmon  # noqa: E402
 
@@ -121,6 +122,53 @@ def test_pump_out_of_reach_of_band_raises(built):
 )
 def test_lru_upconverter_frequency(f_lru, band, expected):
     assert lru_upconverter_frequency(f_lru, band) == pytest.approx(expected)
+
+
+def _give_port_upconverter_2(qubit, frequency):
+    """Turn the XY port's single upconverter into a two-upconverter mapping with upconverter 2 at ``frequency``."""
+    port = qubit.xy.opx_output
+    upconverters = {1: {"frequency": port.upconverter_frequency}, LRU_UPCONVERTER: {"frequency": frequency}}
+    port.upconverter_frequency = None
+    port.upconverters = upconverters
+
+
+def test_unused_upconverter_2_within_reach_is_kept(built):
+    qubit = built.machine.qubits["q1"]
+    f_lru = 2 * qubit.xy.RF_frequency - abs(qubit.anharmonicity) - qubit.resonator.RF_frequency
+    _give_port_upconverter_2(qubit, f_lru - 150e6)
+    addition = add_lru_element(qubit)
+
+    assert addition.band_note is None
+    assert qubit.xy.opx_output.upconverters[LRU_UPCONVERTER]["frequency"] == pytest.approx(f_lru - 150e6)
+    assert qubit.lru.intermediate_frequency == pytest.approx(150e6, abs=1)
+
+
+def test_unused_upconverter_2_too_far_is_moved_and_restored(built):
+    machine = built.machine
+    qubit = machine.qubits["q1"]
+    _give_port_upconverter_2(qubit, qubit.xy.RF_frequency + 500e6)  # far from the pump, as on Toshiko
+    before = snapshot(machine)
+    addition = add_lru_element(qubit)
+
+    assert "moved the unused upconverter 2" in addition.band_note
+    assert qubit.lru.intermediate_frequency == pytest.approx(LRU_NOMINAL_IF, abs=0.5e6)
+    machine.generate_config()  # the IF is within the MW-FEM reach
+
+    addition.remove()
+    assert snapshot(machine) == before
+
+
+def test_upconverter_2_used_by_another_channel_raises(built):
+    machine = built.machine
+    qubit, other = machine.qubits["q1"], machine.qubits["q2"]
+    f_lru = 2 * qubit.xy.RF_frequency - abs(qubit.anharmonicity) - qubit.resonator.RF_frequency
+    _give_port_upconverter_2(qubit, f_lru - LRU_NOMINAL_IF)
+    # Another channel already plays on upconverter 2 of q1's XY port (like a readout sharing the port)
+    other.lru = XYDriveMW(opx_output=qubit.xy.get_raw_value("opx_output"), upconverter=LRU_UPCONVERTER)
+    before = snapshot(machine)
+    with pytest.raises(ValueError, match=f"used by {other.name}.lru"):
+        add_lru_element(qubit)
+    assert snapshot(machine) == before
 
 
 def test_existing_element_is_left_alone(built):
