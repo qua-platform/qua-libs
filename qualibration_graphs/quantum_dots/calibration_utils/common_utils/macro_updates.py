@@ -47,12 +47,18 @@ def change_macro_tracked(
     macro_names: Iterable[str] = DEFAULT_TRACKED_STATE_MACROS,
 ) -> list:
     tracked_pair_macros = []
+
+    # A set of macros that have already been 'seen' so that we don't have 2 of the same object in the tracked list
+    seen_macros = set()
     for el in elements:
         pair = _resolve_quantum_dot_pair(el)
         for macro_name in macro_names:
             macro = pair.macros.get(macro_name)
             if macro is None:
                 raise ValueError(f"Macro {macro_name} does not exist for pair {pair.name}")
+            if id(macro) in seen_macros: 
+                continue
+            seen_macros.add(id(macro))
             override_kwargs = _node_parameter_overrides(node, macro)
             if not override_kwargs:
                 continue
