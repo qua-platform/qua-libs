@@ -2,7 +2,10 @@ from typing import Optional, Literal
 from qualibrate import NodeParameters
 from qualibrate.core.parameters import RunnableParameters
 from qualibration_libs.parameters import QubitsExperimentNodeParameters, CommonNodeParameters
-from quam_config.lru_components import LRU_OPERATION, validate_lru_qubits  # noqa: F401 (validator re-exported)
+from quam_builder.architecture.superconducting.custom_gates.lru import (
+    LRU_OPERATION,
+    validate_lru_qubits,  # noqa: F401 (validator re-exported)
+)
 
 #: Interleaved "gate" that plays the qubit's f-LRU pump (``qubit.lru``, calibrated by node 26a).
 LRU_GATE = LRU_OPERATION

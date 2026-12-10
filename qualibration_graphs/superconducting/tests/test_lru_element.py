@@ -25,20 +25,19 @@ from calibration_utils.lru_calibration.element import (  # noqa: E402
     prediction_outside_window,
     spurious_lines,
 )
-from quam_config.lru_components import (  # noqa: E402
-    LRU_UPCONVERTER,
-    LruFixedFrequencyTransmon,
-    LruFluxTunableTransmon,
-)
+from quam_builder.architecture.superconducting.custom_gates.lru import LRU_UPCONVERTER  # noqa: E402
+from quam_builder.architecture.superconducting.qubit import FixedFrequencyTransmon, FluxTunableTransmon  # noqa: E402
 
 
 @pytest.fixture(
-    params=[(PlainFluxQuam, LruFluxTunableTransmon), (PlainFixedQuam, LruFixedFrequencyTransmon)], ids=["flux", "fixed"]
+    params=[(PlainFluxQuam, FluxTunableTransmon), (PlainFixedQuam, FixedFrequencyTransmon)], ids=["flux", "fixed"]
 )
 def built(request, tmp_path, monkeypatch):
-    quam_class, lru_class = request.param
+    quam_class, qubit_class = request.param
     return SimpleNamespace(
-        machine=build_machine(quam_class, tmp_path / "state", monkeypatch), quam_class=quam_class, lru_class=lru_class
+        machine=build_machine(quam_class, tmp_path / "state", monkeypatch),
+        quam_class=quam_class,
+        qubit_class=qubit_class,
     )
 
 
@@ -49,7 +48,7 @@ def test_element_plays_on_the_second_upconverter(built):
         xy_lo = qubit.xy.LO_frequency
         add_lru_element(qubit)
 
-        assert isinstance(qubit, built.lru_class)
+        assert type(qubit) is built.qubit_class  # lru is a field of the stock class
         assert qubit.xy.LO_frequency == xy_lo
         assert qubit.lru.upconverter == LRU_UPCONVERTER
         # f0-g1 = f_02 - f_r, written out so the test does not reuse the function under test
@@ -147,22 +146,20 @@ def test_kept_element_survives_save_and_load(built, tmp_path):
 
     reloaded = built.quam_class.load(tmp_path / "kept")
     q1 = reloaded.qubits["q1"]
-    assert isinstance(q1, built.lru_class)
+    assert type(q1) is built.qubit_class
     assert q1.lru.RF_frequency == pytest.approx(machine.qubits["q1"].lru.RF_frequency)
     assert q1.xy.LO_frequency == machine.qubits["q1"].xy.LO_frequency
     assert getattr(reloaded.qubits["q2"], "lru", None) is None
 
 
 def test_project_quam_state_reloads_with_the_lru_and_its_macro(tmp_path, monkeypatch):
-    """The project's ``Quam`` builds stock qubits; node 26a upgrades one in memory before storing its pump.
+    """The project's ``Quam`` builds stock qubits, whose ``lru`` field (quam-builder ``BaseTransmon``) holds the pump.
 
-    The saved state must name the LRU-capable class, so the project's ``Quam.load`` brings back the pump and
-    the phase-corrected macro without any change to ``quam_config.my_quam``.
+    The saved state keeps the stock class, and the project's ``Quam.load`` brings back the pump and the
+    phase-corrected macro without any change to ``quam_config.my_quam``.
     """
-    from quam_builder.architecture.superconducting.qubit import FluxTunableTransmon
-
     from quam_config import Quam
-    from quam_config.lru_components import LRU_OPERATION, LruMacro
+    from quam_builder.architecture.superconducting.custom_gates.lru import LRU_OPERATION, LruMacro
 
     machine = build_machine(Quam, tmp_path / "state", monkeypatch)
     qubit = machine.qubits["q1"]
@@ -173,7 +170,7 @@ def test_project_quam_state_reloads_with_the_lru_and_its_macro(tmp_path, monkeyp
 
     reloaded = Quam.load()
     q1 = reloaded.qubits["q1"]
-    assert isinstance(q1, LruFluxTunableTransmon)
+    assert type(q1) is FluxTunableTransmon
     assert q1.lru.RF_frequency == pytest.approx(qubit.lru.RF_frequency)
     assert q1.lru.operations[LRU_OPERATION].length == qubit.lru.operations[LRU_OPERATION].length
     assert isinstance(q1.macros[LRU_OPERATION], LruMacro)

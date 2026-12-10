@@ -1,15 +1,13 @@
 """In-memory f-LRU element for the calibration node, kept in the QUAM state only on request.
 
 ``add_lru_element`` gives a qubit without one an ``lru`` channel on its XY port's second
-upconverter. That takes two changes, none of which ``record_state_updates`` can offer as a
+upconverter. That takes two changes, neither of which ``record_state_updates`` can offer as a
 proposal, since it only records simple values:
 
 * the XY port's single ``upconverter_frequency`` becomes an ``upconverters`` mapping: upconverter 1
   keeps the qubit drive LO, upconverter 2 is set ``LRU_NOMINAL_IF`` below the expected pump, or at
   the nearest edge of the port's band when that falls outside it (``lru_upconverter_frequency``);
-* a qubit loaded from a state saved before the LRU classes became the default becomes
-  ``LruFluxTunableTransmon`` or ``LruFixedFrequencyTransmon``, which have the ``lru`` field
-  (``upgrade_to_lru_class``).
+* the qubit's ``lru`` field (declared on quam-builder's ``BaseTransmon``) gets the pump channel.
 
 ``node.save()`` writes whatever is in memory, so the node undoes these changes with
 ``LruAddition.remove`` unless the user asked to keep the element.
@@ -21,11 +19,7 @@ from typing import Any, List, Optional, Tuple
 from quam.components.pulses import SquarePulse
 from quam_builder.architecture.superconducting.components.xy_drive import XYDriveMW
 from calibration_utils.common_utils.if_limits import IF_MAX_HZ, MW_FEM_BANDS
-from quam_config.lru_components import (
-    LRU_OPERATION,
-    LRU_UPCONVERTER,
-    upgrade_to_lru_class,
-)
+from quam_builder.architecture.superconducting.custom_gates.lru import LRU_OPERATION, LRU_UPCONVERTER
 
 from .frequencies import f0g1_frequency, lru_reference_frequencies
 
@@ -46,7 +40,6 @@ class LruAddition:
     qubit: Any
     upconverter_frequency: Optional[float]
     upconverters: Optional[dict]
-    qubit_class: type
     band_note: Optional[str] = None
     """Set when upconverter 2 was moved to the edge of the port's band, away from ``LRU_NOMINAL_IF``."""
 
@@ -54,7 +47,6 @@ class LruAddition:
         """Restore the qubit and its XY port as they were before ``add_lru_element``."""
         port = self.qubit.xy.opx_output
         self.qubit.lru = None
-        self.qubit.__class__ = self.qubit_class
         port.upconverters = self.upconverters
         port.upconverter_frequency = self.upconverter_frequency
 
@@ -101,13 +93,10 @@ def add_lru_element(qubit, operation: str = LRU_OPERATION) -> Optional[LruAdditi
             f"band {band} ({low / 1e9:.1f}-{high / 1e9:.1f} GHz); the nearest upconverter frequency leaves an IF of "
             f"{(f_lru - lo_lru) / 1e6:+.0f} MHz, past the {IF_MAX_HZ / 1e6:.0f} MHz usable reach."
         )
-    # Raises TypeError for an unsupported qubit class before anything is changed
-    qubit_class = upgrade_to_lru_class(qubit)
     addition = LruAddition(
         qubit=qubit,
         upconverter_frequency=port.upconverter_frequency,
         upconverters=None if port.upconverters is None else {k: dict(v) for k, v in port.upconverters.items()},
-        qubit_class=qubit_class,
     )
 
     upconverters = dict(addition.upconverters or {})
