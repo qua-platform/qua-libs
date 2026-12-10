@@ -40,7 +40,7 @@ from qualibration_libs.data import XarrayDataFetcher
 from qualibration_libs.parameters import get_qubits
 from qualibration_libs.runtime import simulate_and_plot
 from quam_config import Quam
-from quam_config.lru_components import MIN_WAIT_NS, lru_wait_ns
+from quam_builder.architecture.superconducting.custom_gates.lru import MIN_WAIT_NS, lru_wait_ns
 
 # %% {Description}
 description = """
@@ -84,7 +84,7 @@ State update (successful qubits with an LRU element in the state, or add_lru_to_
     - qubit.lru.RF_frequency: the Stark-shifted resonance at the selected amplitude.
     - qubit.lru.operations[operation].amplitude and .length: the selected amplitude and duration.
     An element added by this run (add_lru_to_state) is written with these values and its upconverter on
-    the XY port directly, not as proposals; a qubit from an older state also gets the LRU-capable class.
+    the XY port directly, not as proposals.
     The stored frequency is absolute: re-run this node after recalibrating f_01, the anharmonicity or f_r.
 """
 

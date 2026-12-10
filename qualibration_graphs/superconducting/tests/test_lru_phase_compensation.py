@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from calibration_utils.lru_phase_compensation import fit_frame_oscillation, fit_raw_data, wrap_turns  # noqa: E402
 from calibration_utils.lru_calibration import add_lru_element  # noqa: E402
 from quam_config import Quam  # noqa: E402
-from quam_config.lru_components import LRU_OPERATION, LruMacro  # noqa: E402
+from quam_builder.architecture.superconducting.custom_gates.lru import LRU_OPERATION, LruMacro  # noqa: E402
 from tests.lru_machine import build_machine  # noqa: E402
 
 FRAMES = np.arange(25) / 25
@@ -119,7 +119,7 @@ def test_lru_macro_wait_can_be_set_or_turned_off(tmp_path, monkeypatch):
 def test_lru_wait_ns(wait_ns, played):
     from types import SimpleNamespace
 
-    from quam_config.lru_components import lru_wait_ns
+    from quam_builder.architecture.superconducting.custom_gates.lru import lru_wait_ns
 
     qubit = SimpleNamespace(resonator=SimpleNamespace(depletion_time=1000))
     assert lru_wait_ns(qubit, wait_ns) == played

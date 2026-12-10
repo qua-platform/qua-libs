@@ -38,7 +38,7 @@ from calibration_utils.single_qubit_randomized_benchmarking import (
     leakage_per_gate_entry,
 )
 from qualibration_libs.parameters import get_qubits
-from quam_config.lru_components import play_lru
+from quam_builder.architecture.superconducting.custom_gates.lru import play_lru
 from qualibration_libs.runtime import simulate_and_plot
 from qualibration_libs.data import XarrayDataFetcher
 

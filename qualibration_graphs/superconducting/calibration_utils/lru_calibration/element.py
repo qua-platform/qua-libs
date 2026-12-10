@@ -1,15 +1,13 @@
 """In-memory f-LRU element for the calibration node, kept in the QUAM state only on request.
 
 ``add_lru_element`` gives a qubit without one an ``lru`` channel on its XY port's second
-upconverter. That takes two changes, none of which ``record_state_updates`` can offer as a
+upconverter. That takes two changes, neither of which ``record_state_updates`` can offer as a
 proposal, since it only records simple values:
 
 * the XY port's single ``upconverter_frequency`` becomes an ``upconverters`` mapping: upconverter 1
   keeps the qubit drive LO, upconverter 2 is set ``LRU_NOMINAL_IF`` below the expected pump, or at
   the nearest edge of the port's band when that falls outside it (``lru_upconverter_frequency``);
-* a qubit loaded from a state saved before the LRU classes became the default becomes
-  ``LruFluxTunableTransmon`` or ``LruFixedFrequencyTransmon``, which have the ``lru`` field
-  (``upgrade_to_lru_class``).
+* the qubit's ``lru`` field (declared on quam-builder's ``BaseTransmon``) gets the pump channel.
 
 ``node.save()`` writes whatever is in memory, so the node undoes these changes with
 ``LruAddition.remove`` unless the user asked to keep the element.
@@ -21,11 +19,7 @@ from typing import Any, List, Optional, Tuple
 from quam.components.pulses import SquarePulse
 from quam_builder.architecture.superconducting.components.xy_drive import XYDriveMW
 from calibration_utils.common_utils.if_limits import IF_MAX_HZ, MW_FEM_BANDS
-from quam_config.lru_components import (
-    LRU_OPERATION,
-    LRU_UPCONVERTER,
-    upgrade_to_lru_class,
-)
+from quam_builder.architecture.superconducting.custom_gates.lru import LRU_OPERATION, LRU_UPCONVERTER
 
 from .frequencies import f0g1_frequency, lru_reference_frequencies
 
@@ -46,7 +40,6 @@ class LruAddition:
     qubit: Any
     upconverter_frequency: Optional[float]
     upconverters: Optional[dict]
-    qubit_class: type
     band_note: Optional[str] = None
     """Set when upconverter 2 was moved to the edge of the port's band, away from ``LRU_NOMINAL_IF``."""
 
@@ -54,7 +47,6 @@ class LruAddition:
         """Restore the qubit and its XY port as they were before ``add_lru_element``."""
         port = self.qubit.xy.opx_output
         self.qubit.lru = None
-        self.qubit.__class__ = self.qubit_class
         port.upconverters = self.upconverters
         port.upconverter_frequency = self.upconverter_frequency
 
@@ -72,6 +64,22 @@ def lru_upconverter_frequency(f_lru: float, band: Optional[int]) -> float:
     return min(max(nominal, low), high)
 
 
+def channels_on_upconverter(qubit, port, upconverter: int) -> List[str]:
+    """Names of the channels in ``qubit``'s machine that play on ``upconverter`` of ``port``."""
+    root = qubit.get_root() or qubit
+    names = []
+    for component in root.iterate_components():
+        if getattr(component, "upconverter", None) != upconverter:
+            continue
+        try:
+            output = component.opx_output
+        except Exception:  # an unresolved reference is no user of this port
+            continue
+        if output is port:
+            names.append(getattr(component, "name", type(component).__name__))
+    return names
+
+
 def add_lru_element(qubit, operation: str = LRU_OPERATION) -> Optional[LruAddition]:
     """Give ``qubit`` an ``lru`` channel on its XY port's second upconverter, in memory only.
 
@@ -81,9 +89,13 @@ def add_lru_element(qubit, operation: str = LRU_OPERATION) -> Optional[LruAdditi
         The changes made, to undo with ``LruAddition.remove``; None if the qubit already has an
         ``lru`` channel, in which case nothing is changed.
 
+    An XY port that already has an upconverter 2 keeps it when the pump is within ``IF_MAX_HZ`` of it. An unused one
+    that is too far is moved to the pump (noted in ``LruAddition.band_note``, undone by ``LruAddition.remove``).
+
     Raises:
         ValueError: when the pump lies more than ``IF_MAX_HZ`` outside the XY port's band, so no
-            upconverter frequency allowed on that port reaches it.
+            upconverter frequency allowed on that port reaches it, or when another channel (e.g. a readout
+            resonator sharing the port) already plays on upconverter 2.
     """
     if getattr(qubit, "lru", None) is not None:
         return None
@@ -101,26 +113,40 @@ def add_lru_element(qubit, operation: str = LRU_OPERATION) -> Optional[LruAdditi
             f"band {band} ({low / 1e9:.1f}-{high / 1e9:.1f} GHz); the nearest upconverter frequency leaves an IF of "
             f"{(f_lru - lo_lru) / 1e6:+.0f} MHz, past the {IF_MAX_HZ / 1e6:.0f} MHz usable reach."
         )
-    # Raises TypeError for an unsupported qubit class before anything is changed
-    qubit_class = upgrade_to_lru_class(qubit)
     addition = LruAddition(
         qubit=qubit,
         upconverter_frequency=port.upconverter_frequency,
         upconverters=None if port.upconverters is None else {k: dict(v) for k, v in port.upconverters.items()},
-        qubit_class=qubit_class,
     )
 
     upconverters = dict(addition.upconverters or {})
     if port.upconverter_frequency is not None:
         upconverters[1] = {"frequency": port.upconverter_frequency}
-    if LRU_UPCONVERTER not in upconverters:
+    existing = upconverters.get(LRU_UPCONVERTER)
+    place = existing is None
+    if existing is not None:
+        users = channels_on_upconverter(qubit, port, LRU_UPCONVERTER)
+        if users:
+            raise ValueError(
+                f"{qubit.name}: upconverter {LRU_UPCONVERTER} of the XY port is used by {', '.join(users)}; "
+                f"there is no free upconverter for the f0-g1 pump."
+            )
+        if abs(f_lru - float(existing["frequency"])) > IF_MAX_HZ:
+            # Unused but too far from the pump: move it (LruAddition.remove puts it back)
+            addition.band_note = (
+                f"{qubit.name}: moved the unused upconverter {LRU_UPCONVERTER} of the XY port from "
+                f"{float(existing['frequency']) / 1e9:.4f} GHz to {lo_lru / 1e9:.4f} GHz for the f0-g1 pump."
+            )
+            place = True
+    if place:
         upconverters[LRU_UPCONVERTER] = {"frequency": int(lo_lru)}
         if abs(f_lru - LRU_NOMINAL_IF - lo_lru) > 0.5e6:
-            addition.band_note = (
+            note = (
                 f"{qubit.name}: the f0-g1 pump at {f_lru / 1e9:.4f} GHz is outside the XY port's band {band}, so "
                 f"upconverter {LRU_UPCONVERTER} sits at the band edge {lo_lru / 1e9:.4f} GHz and the pump plays at "
                 f"an IF of {(f_lru - lo_lru) / 1e6:+.1f} MHz; the output power there may be below nominal."
             )
+            addition.band_note = note if addition.band_note is None else f"{addition.band_note} {note}"
     port.upconverter_frequency = None
     port.upconverters = upconverters
 
