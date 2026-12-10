@@ -1,8 +1,6 @@
 from typing import Dict, List, Optional, Literal
 import time
 from werkzeug.serving import make_server
-import os
-import signal
 
 from quam.core import QuamRoot
 from qualibrate.core.parameters import RunnableParameters
@@ -11,10 +9,8 @@ from qua_dashboards.voltage_control import VoltageControlComponent
 from qua_dashboards.video_mode.tab_controllers import VoltageControlTabController
 from qua_dashboards.core import build_dashboard
 from qua_dashboards.virtual_gates import VirtualLayerEditor, ui_update
-from qcodes.parameters import DelegateParameter
 import threading
 import webbrowser
-import subprocess
 
 _DASHBOARD_THREAD: Optional[threading.Thread] = None
 _DASHBOARD_SERVER = None
@@ -34,28 +30,19 @@ class VideoModeCommonParameters(RunnableParameters):
 
 
 def stop_dashboard(port: int = 8050):
-    """Nuclear option: kill anything on the given port."""
+    """Stop the VideoMode dashboard server running in this process."""
     global _DASHBOARD_THREAD, _DASHBOARD_SERVER
 
-    # 1. Try graceful werkzeug shutdown first
+    # 1. Try graceful werkzeug shutdown
     if _DASHBOARD_SERVER is not None:
         try:
             _DASHBOARD_SERVER.shutdown()
+            _DASHBOARD_SERVER.server_close()
         except Exception:
             pass
         _DASHBOARD_SERVER = None
 
-    # 2. Kill any process using the port (works even if server ref is lost)
-    result = subprocess.run(["lsof", "-ti", f":{port}"], capture_output=True, text=True)
-    pids = result.stdout.strip().split()
-    for pid in pids:
-        try:
-            os.kill(int(pid), signal.SIGKILL)
-            print(f"Killed PID {pid} on port {port}")
-        except ProcessLookupError:
-            pass
-
-    # 3. Clean up thread ref
+    # 2. Clean up thread ref
     if _DASHBOARD_THREAD is not None:
         _DASHBOARD_THREAD = None
 
@@ -88,7 +75,7 @@ def launch_video_mode(
 
     if _DASHBOARD_THREAD is not None and _DASHBOARD_THREAD.is_alive():
         log("Stopping existing dashboard")
-        stop_dashboard()
+        stop_dashboard(port)
 
     if scan_modes_dict is None:
         scan_modes_dict = {
