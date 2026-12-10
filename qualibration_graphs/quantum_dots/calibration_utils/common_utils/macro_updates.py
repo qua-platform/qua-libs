@@ -56,7 +56,7 @@ def change_macro_tracked(
             macro = pair.macros.get(macro_name)
             if macro is None:
                 raise ValueError(f"Macro {macro_name} does not exist for pair {pair.name}")
-            if id(macro) in seen_macros: 
+            if id(macro) in seen_macros:
                 continue
             seen_macros.add(id(macro))
             override_kwargs = _node_parameter_overrides(node, macro)
