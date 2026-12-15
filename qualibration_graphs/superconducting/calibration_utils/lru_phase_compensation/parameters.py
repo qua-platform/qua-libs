@@ -5,7 +5,7 @@ from qualibrate.core.parameters import RunnableParameters
 from qualibration_libs.parameters import CommonNodeParameters, QubitsExperimentNodeParameters
 from pydantic import Field
 
-from quam_config.lru_components import LRU_OPERATION
+from quam_builder.architecture.superconducting.custom_gates.lru import LRU_OPERATION
 
 
 class NodeSpecificParameters(RunnableParameters):

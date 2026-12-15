@@ -20,7 +20,7 @@ from calibration_utils.lru_phase_compensation import (
     plot_raw_data_with_fit,
 )
 from quam_config import Quam
-from quam_config.lru_components import LRU_OPERATION, LruMacro, validate_lru_qubits
+from quam_builder.architecture.superconducting.custom_gates.lru import LRU_OPERATION, LruMacro, validate_lru_qubits
 
 # %% {Node initialisation}
 description = """
