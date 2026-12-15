@@ -21,6 +21,10 @@ from calibration_utils.continuous_dynamical_decoupling import (
     assign_spin_lock_coords,
     mean_square_drive,
     estimate_run_time_s,
+    add_lock_pulse,
+    remove_lock_pulse,
+    lock_amplitude,
+    LOCK_PULSE_LENGTH_NS,
     process_raw_dataset,
     fit_raw_data,
     log_fitted_results,
@@ -53,13 +57,13 @@ drive, each finishing all its shots (both cases) before the next, so strong driv
 Every curve is fitted with its own floor (the settled level moves with the drive power). The lock length is set per
 case (10 T1 parallel, 4 T1 perpendicular) and the expected machine time is logged before the run.
 
-Omega is nominal (computed, not measured): the square lock_operation is only used as a constant envelope and rescaled
-with amp() (at most 2x), so the highest Omega is 2 x its amplitude / (2 A_pi), about 7-12 MHz on typical qubits at
-0.1 V. Raise the lock_operation amplitude to go higher.
+Omega is nominal (computed, not measured). The lock is a square pulse the node adds to each qubit in memory and removes
+before saving, so no lock operation is needed in the state. Its amplitude goes up to lock.max_amplitude (default 0.2),
+so the highest Omega is lock.max_amplitude / (2 A_pi), about 7-12 MHz on typical qubits. Raise lock.max_amplitude to go
+higher.
 
 Prerequisites:
     - Calibrated qubit frequency (06a_ramsey) and x90/y90/x180 pulses (04b_power_rabi, 10b_drag_calibration).
-    - A constant-envelope operation (default x180_Square); its amplitude is rescaled, so it need not be calibrated.
     - T1 (05_T1): sets the default lock lengths and the 2T1 line.
 
 State update:
@@ -97,6 +101,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     f_mhz, cases = schedule["rabi_frequencies_mhz"], schedule["cases"]
     n_pts = next(iter(schedule["durations_cc"].values())).shape[1]
     lock_op, echo = schedule["lock_operation"], schedule["rotary_echo"]
+    add_lock_pulse(qubits, schedule["lock_amplitude"])  # removed again before saving
     # Per-shot overhead besides the lock: reset wait + pulses + readout
     overhead_ns = max(
         float(getattr(q, "thermalization_time", 0) or 0) + float(q.resonator.operations["readout"].length) + 200
@@ -112,8 +117,8 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     if schedule["dropped_rabi_frequencies_mhz"]:
         node.log(
             f"Omega {schedule['dropped_rabi_frequencies_mhz']} MHz dropped: above the highest Omega reachable on all "
-            f"selected qubits ({schedule['max_rabi_frequency_mhz']:.2f} MHz with '{lock_op}'); raise its amplitude "
-            f"to go higher."
+            f"selected qubits ({schedule['max_rabi_frequency_mhz']:.2f} MHz with lock.max_amplitude = "
+            f"{node.parameters.lock.max_amplitude}); raise lock.max_amplitude to go higher."
         )
     for name, p in mean_square_drive(schedule, qubits).items():
         node.log(
@@ -305,12 +310,11 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                 continue
             r = node.results["fit_results"][q.name]
             # Idle continuous DD: flat drive at the selected Omega, the macro, and the state-averaged decay time
-            lock = q.xy.operations[node.parameters.lock.lock_operation]
-            amplitude = float(lock.amplitude) * float(r["amplitude_scale"])
+            amplitude = lock_amplitude(node.parameters) * float(r["amplitude_scale"])
             if isinstance(q.xy.operations.get("dd_cw"), SquarePulse):
                 q.xy.operations["dd_cw"].amplitude = amplitude
             else:
-                q.xy.operations["dd_cw"] = SquarePulse(length=int(lock.length), amplitude=amplitude)
+                q.xy.operations["dd_cw"] = SquarePulse(length=LOCK_PULSE_LENGTH_NS, amplitude=amplitude)
             if not isinstance(q.macros.get("dd_cw"), DDCwMacro):
                 q.macros["dd_cw"] = DDCwMacro()
             q.macros["dd_cw"].rabi_frequency = r["rabi_frequency"]
@@ -329,4 +333,5 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
 # %% {Save_results}
 @node.run_action()
 def save_results(node: QualibrationNode[Parameters, Quam]):
+    remove_lock_pulse(node.namespace.get("qubits", []))  # the temporary lock pulse is never saved
     node.save()

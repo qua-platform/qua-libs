@@ -16,21 +16,27 @@ Everything runs as one QUA program, with the Omega values as consecutive blocks 
 drive: each block finishes all its shots (both cases) before the next, so strong drives do not heat the weak-drive
 curves.
 
-The drive strength is taken from the calibrated pi pulse (not from the square lock pulse, which is only used as a
-constant envelope): a pi rotation needs an envelope area A_pi = integral of the pi pulse, so a constant amplitude V
-gives Omega = V / (2 A_pi) (in cycles per ns).
+The drive strength is taken from the calibrated pi pulse: a pi rotation needs an envelope area A_pi = integral of the
+pi pulse, so a constant amplitude V gives Omega = V / (2 A_pi) (in cycles per ns). The lock itself is a square pulse
+that the node adds to each qubit in memory for the run (LOCK_OPERATION) and removes before saving; its amplitude is
+lock.max_amplitude / MAX_AMPLITUDE_SCALE, rescaled with amp() to reach each Omega.
 """
 
 from typing import List, Literal, Optional
 
 import numpy as np
 from pydantic import Field
+from quam.components.pulses import SquarePulse
 from qualibrate import NodeParameters
 from qualibrate.core.parameters import GroupParameters
 from qualibration_libs.parameters import QubitsExperimentNodeParameters, CommonNodeParameters
 
 MAX_AMPLITUDE_SCALE = 2.0  # QUA amp() limit
 MIN_DURATION_CC = 4  # shortest variable-duration play (16 ns); duration 0 skips the lock pulse
+#: Temporary square pulse the node adds to qubit.xy for the run; its duration is set in real time, so its length is
+#: only the QUA template.
+LOCK_OPERATION = "dd_cw_lock"
+LOCK_PULSE_LENGTH_NS = 100
 DEFAULT_MAX_TIME_NS = 100e3  # when no qubit has a T1
 # Default lock length in T1 per case: parallel curves reach ~2T1, perpendicular ones at most 4T1/3
 DEFAULT_MAX_TIME_T1 = {"parallel": 10, "perpendicular": 4}
@@ -56,9 +62,9 @@ class SpinLockParameters(GroupParameters):
     """Flip the drive phase by 180 deg halfway through the lock, refocusing static drive-amplitude errors and the
     Omega calibration error (mainly helps the perpendicular case; on qC1 it raised T1rho_perpendicular from ~18 to
     ~30 us). Default is True."""
-    lock_operation: str = "x180_Square"
-    """Constant-envelope qubit.xy operation stretched into the lock pulse. Only its shape is used; its amplitude is
-    rescaled to reach each Omega. Default is "x180_Square"."""
+    max_amplitude: float = 0.2
+    """Highest lock drive amplitude (as a pulse amplitude on qubit.xy). Omegas that need more on any selected qubit
+    are dropped, with a log message. Default is 0.2."""
     pi_operation: str = "x180"
     """Calibrated pi pulse whose envelope area sets the drive strength. Default is "x180"."""
 
@@ -114,23 +120,28 @@ def pi_pulse_area(qubit, pi_operation: str = "x180") -> float:
 
 def _check_operations(node_parameters: Parameters, qubit) -> None:
     lock = node_parameters.lock
-    needed = {lock.lock_operation, lock.pi_operation} | {prep_operation(lock.lock_axis, c) for c in lock.initial_states}
+    needed = {lock.pi_operation} | {prep_operation(lock.lock_axis, c) for c in lock.initial_states}
     missing = sorted(op for op in needed if op not in qubit.xy.operations)
     if missing:
         raise ValueError(f"{qubit.name}: operations {missing} are not defined.")
 
 
+def lock_amplitude(node_parameters: Parameters) -> float:
+    """Amplitude of the temporary lock pulse: amp() scales it by at most MAX_AMPLITUDE_SCALE, up to lock.max_amplitude."""
+    if node_parameters.lock.max_amplitude <= 0:
+        raise ValueError(f"lock.max_amplitude must be > 0, got {node_parameters.lock.max_amplitude}.")
+    return node_parameters.lock.max_amplitude / MAX_AMPLITUDE_SCALE
+
+
 def max_rabi_frequency_mhz(node_parameters: Parameters, qubit) -> float:
-    """Highest Omega in MHz reachable with the lock operation: amp() scales it by at most MAX_AMPLITUDE_SCALE."""
+    """Highest Omega in MHz reachable with lock.max_amplitude."""
     _check_operations(node_parameters, qubit)
-    lock = node_parameters.lock
-    area = pi_pulse_area(qubit, lock.pi_operation)
-    lock_amp = float(qubit.xy.operations[lock.lock_operation].amplitude)
-    return 1e3 * MAX_AMPLITUDE_SCALE * lock_amp / (2 * area)
+    area = pi_pulse_area(qubit, node_parameters.lock.pi_operation)
+    return 1e3 * node_parameters.lock.max_amplitude / (2 * area)
 
 
 def get_amplitude_scales(node_parameters: Parameters, qubit, rabi_frequencies_mhz=None) -> np.ndarray:
-    """amp() scale of the lock operation for each Omega: V = Omega * 2 A_pi, scale = V / lock amplitude.
+    """amp() scale of the lock pulse for each Omega: V = Omega * 2 A_pi, scale = V / lock_amplitude.
 
     rabi_frequencies_mhz defaults to lock.rabi_frequencies_mhz; every value must be reachable (see
     max_rabi_frequency_mhz)."""
@@ -138,12 +149,12 @@ def get_amplitude_scales(node_parameters: Parameters, qubit, rabi_frequencies_mh
     lock = node_parameters.lock
     f_mhz = lock.rabi_frequencies_mhz if rabi_frequencies_mhz is None else rabi_frequencies_mhz
     area = pi_pulse_area(qubit, lock.pi_operation)
-    lock_amp = float(qubit.xy.operations[lock.lock_operation].amplitude)
+    lock_amp = lock_amplitude(node_parameters)
     scales = 1e-3 * np.asarray(f_mhz, dtype=float) * 2 * area / lock_amp
     if np.any(scales > MAX_AMPLITUDE_SCALE) or np.any(scales <= 0):
         raise ValueError(
             f"{qubit.name}: Rabi frequencies must be in (0, {max_rabi_frequency_mhz(node_parameters, qubit):.2f}] MHz "
-            f"with '{lock.lock_operation}' ({lock_amp} V) and the {area:.2f} V ns pi-pulse area, got {list(f_mhz)}."
+            f"with lock.max_amplitude = {lock.max_amplitude} and the {area:.2f} V ns pi-pulse area, got {list(f_mhz)}."
         )
     return scales
 
@@ -196,7 +207,7 @@ def get_spin_lock_schedule(node_parameters: Parameters, qubits) -> dict:
     if not len(f_mhz):
         raise ValueError(
             f"No Rabi frequency in {requested} MHz is reachable: the highest common Omega is {omega_max:.2f} MHz "
-            f"with '{lock.lock_operation}'. Lower the values or raise the lock operation amplitude."
+            f"with lock.max_amplitude = {lock.max_amplitude}. Lower the values or raise lock.max_amplitude."
         )
     n = node_parameters.sweep.num_time_points
     max_time = {c: get_max_time_ns(node_parameters, qubits, c) for c in cases}
@@ -212,7 +223,8 @@ def get_spin_lock_schedule(node_parameters: Parameters, qubits) -> dict:
     }
     return {
         "lock_axis": lock.lock_axis,
-        "lock_operation": lock.lock_operation,
+        "lock_operation": LOCK_OPERATION,
+        "lock_amplitude": lock_amplitude(node_parameters),
         "rotary_echo": lock.rotary_echo,
         "cases": cases,
         "prep_operations": {c: prep_operation(lock.lock_axis, c) for c in cases},
@@ -238,8 +250,7 @@ def mean_square_drive(schedule: dict, qubits) -> dict:
     train (the CPMG tau -> 0 limit) as a heating reference. In V^2."""
     out = {}
     for q in qubits:
-        lock_amp = float(q.xy.operations[schedule["lock_operation"]].amplitude)
-        v = lock_amp * float(np.max(schedule["amplitude_scales"][q.name]))
+        v = float(schedule["lock_amplitude"]) * float(np.max(schedule["amplitude_scales"][q.name]))
         w = np.real(np.asarray(q.xy.operations["x180"].calculate_waveform()))
         out[q.name] = {"lock": v**2, "pi_train": float(np.mean(w**2))}
     return out
@@ -261,3 +272,16 @@ def assign_spin_lock_coords(ds, schedule: dict):
         lock_axis=schedule["lock_axis"],
         rotary_echo=bool(schedule["rotary_echo"]),
     )
+
+
+def add_lock_pulse(qubits, amplitude: float) -> None:
+    """Add the temporary square lock pulse (LOCK_OPERATION) to each qubit's xy, in memory; replaces a leftover one."""
+    for q in qubits:
+        q.xy.operations[LOCK_OPERATION] = SquarePulse(length=LOCK_PULSE_LENGTH_NS, amplitude=amplitude, axis_angle=0)
+
+
+def remove_lock_pulse(qubits) -> None:
+    """Remove the temporary lock pulse, so it is never saved to the state."""
+    for q in qubits:
+        if LOCK_OPERATION in q.xy.operations:
+            del q.xy.operations[LOCK_OPERATION]

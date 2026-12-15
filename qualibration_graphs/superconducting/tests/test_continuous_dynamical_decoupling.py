@@ -29,14 +29,13 @@ def _op(length, amplitude=None, waveform=None):
     return SimpleNamespace(length=length, amplitude=amplitude, calculate_waveform=lambda: w)
 
 
-def _qubit(name="q1", pi_area=9.0, square_amp=0.1, T1=30e-6):
+def _qubit(name="q1", pi_area=9.0, T1=30e-6):
     t = np.arange(48)
     cos = 0.5 * (1 - np.cos(2 * np.pi * (t + 0.5) / 48))
     ops = {
         "x180": _op(48, waveform=cos * pi_area / cos.sum()),
         "x90": _op(48, waveform=cos * pi_area / cos.sum() / 2),
         "y90": _op(48, waveform=cos * pi_area / cos.sum() / 2),
-        "x180_Square": _op(40, amplitude=square_amp),
     }
     return SimpleNamespace(name=name, T1=T1, xy=SimpleNamespace(operations=ops))
 
@@ -52,7 +51,7 @@ def _params(**lock):
 
 
 def test_amplitude_scale_from_pi_area():
-    q = _qubit(pi_area=9.0, square_amp=0.1)
+    q = _qubit(pi_area=9.0)
     assert pi_pulse_area(q) == pytest.approx(9.0)
     sch = get_spin_lock_schedule(_params(rabi_frequencies_mhz=[1.0, 4.0]), [q])
     # Omega = V / (2 A_pi) -> V = 2 * 9 V ns * 1e-3 /ns = 0.018 V -> scale 0.18 at 1 MHz
@@ -61,7 +60,7 @@ def test_amplitude_scale_from_pi_area():
 
 def test_rejects_unreachable_rabi_frequency():
     with pytest.raises(ValueError, match="No Rabi frequency"):
-        get_spin_lock_schedule(_params(rabi_frequencies_mhz=[12.0]), [_qubit(pi_area=9.0, square_amp=0.1)])
+        get_spin_lock_schedule(_params(rabi_frequencies_mhz=[12.0]), [_qubit(pi_area=9.0)])
 
 
 def test_default_omegas_are_capped_by_the_weakest_qubit():
@@ -216,3 +215,33 @@ def test_single_case_average_equals_that_case():
         ds_fit.T1rho_avg.sel(qubit="q1").values, ds_fit.T1rho.sel(qubit="q1", initial_state="parallel").values
     )
     assert res["q1"].cases == ["parallel"]
+
+
+# --- Temporary lock pulse -------------------------------------------------------------------------------------------
+
+
+def test_lock_needs_no_operation_in_the_state():
+    """The qubit has no square pulse; the lock amplitude comes from lock.max_amplitude (amp() scale at most 2)."""
+    from calibration_utils.continuous_dynamical_decoupling.parameters import LOCK_OPERATION
+
+    q = _qubit(pi_area=9.0)
+    sch = get_spin_lock_schedule(_params(max_amplitude=0.4), [q])
+    assert sch["lock_operation"] == LOCK_OPERATION and sch["lock_amplitude"] == pytest.approx(0.2)
+    # Omega_max = 0.4 V / (2 * 9 V ns) = 22.2 MHz: all default Omegas reachable
+    assert sch["dropped_rabi_frequencies_mhz"] == []
+    np.testing.assert_allclose(sch["amplitude_scales"]["q1"][0], 2 * 9.0 * 1e-3 / 0.2)
+
+
+def test_lock_pulse_is_added_and_removed():
+    from calibration_utils.continuous_dynamical_decoupling import add_lock_pulse, remove_lock_pulse
+    from calibration_utils.continuous_dynamical_decoupling.parameters import LOCK_OPERATION, LOCK_PULSE_LENGTH_NS
+
+    q = _qubit()
+    before = set(q.xy.operations)
+    add_lock_pulse([q], 0.1)
+    pulse = q.xy.operations[LOCK_OPERATION]
+    assert pulse.amplitude == 0.1 and pulse.length == LOCK_PULSE_LENGTH_NS
+    remove_lock_pulse([q])
+    remove_lock_pulse([q])  # idempotent
+    assert set(q.xy.operations) == before
+
