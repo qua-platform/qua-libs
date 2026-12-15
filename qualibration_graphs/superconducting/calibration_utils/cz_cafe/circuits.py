@@ -8,30 +8,27 @@ Every CAFE circuit has three parts:
    ``L1 · CZ · L0 |00>`` (Appendix A of the paper).
 2. Apply the cycle ``n`` times. The cycle is the CZ, followed by X on both qubits for
    the DECAF variant.
-3. Undo the state that the *reference* cycle would have produced, ``C_ref^n |psi>``,
+3. Undo the state that the ideal cycle would have produced, ``C_ideal^n |psi>``,
    with the inverse of its own one-CZ preparation circuit: ``L0'^† · CZ · L1'^†``.
 
 Averaging P(|00>) over the 16 states gives the average gate fidelity between the
-implemented cycle repeated ``n`` times and ``C_ref^n``.
+implemented cycle repeated ``n`` times and ``C_ideal^n``.
 
 Single-qubit layers are compiled to ``Rz(a) · Ry(π/2) · Rz(b) · Ry(π/2) · Rz(c)``,
 played as three virtual-Z frame rotations and two ``y90`` pulses. Every gate in a
 CAFE circuit (Ry(π/2), CZ, X, Rz up to its sign) then has a real matrix or maps to
 its own complex conjugate, so P(|00>) is unchanged if the hardware realises Rz(-θ)
 for ``frame_rotation(θ)``, or Ry(-π/2) for ``y90``. The protocol is therefore
-insensitive to these two sign conventions.
-
-This holds only for a real reference gate, such as the ideal CZ. Flipping the Rz
-convention conjugates the compiled layers, which amounts to undoing with the complex
-conjugate of the reference. A characterized ``fsim_unitary`` reference is complex, so
-its angles must be given in the hardware's Rz convention.
+insensitive to these two sign conventions. This relies on the undo step targeting the
+ideal CZ, which is real: flipping the Rz convention conjugates the compiled layers, and
+CZ* = CZ.
 
 Qubit ordering: index 0 is ``qubit_control`` and index 1 is ``qubit_target``, with
 ``|q0 q1>`` ordered as ``kron(q0, q1)``.
 """
 
 from dataclasses import dataclass
-from typing import Dict, Sequence, Tuple
+from typing import Sequence, Tuple
 
 import numpy as np
 
@@ -184,7 +181,7 @@ def undo_angles(prep: OneCzPreparation) -> np.ndarray:
 
 @dataclass
 class CafeCircuitAngles:
-    """Single-qubit layer angles for all CAFE circuits of one qubit pair.
+    """Single-qubit layer angles for all CAFE circuits (shared by every qubit pair).
 
     Angles are the (a, b, c) of each ZYZYZ layer, in radians. Within a layer, the pulse
     order in time is ``Rz(c)``, ``y90``, ``Rz(b)``, ``y90``, ``Rz(a)``.
@@ -202,8 +199,8 @@ class CafeCircuitAngles:
     def undo_table_2pi(self) -> Tuple[np.ndarray, np.ndarray]:
         """Distinct undo circuits and the circuit used by every (variant, depth, state).
 
-        Many depths share their undo circuit (with an ideal CZ reference, every even depth
-        undoes the bare SIC state), so the QUA program only needs one switch case per
+        Many depths share their undo circuit (CZ^n is the identity at every even depth, so
+        those depths undo the bare SIC state), so the QUA program only needs one switch case per
         distinct circuit.
 
         Returns:
@@ -223,15 +220,10 @@ def _wrap_2pi(angles: np.ndarray) -> np.ndarray:
     return (turns + 0.5) % 1.0 - 0.5
 
 
-def build_circuit_angles(
-    variants: Sequence[str],
-    depths: Sequence[int],
-    reference_gate: np.ndarray = CZ,
-) -> CafeCircuitAngles:
+def build_circuit_angles(variants: Sequence[str], depths: Sequence[int]) -> CafeCircuitAngles:
     """Compute preparation and undo angles for every (variant, depth, state).
 
-    ``reference_gate`` is the two-qubit unitary the undo step assumes for the CZ
-    (ideal CZ, or a characterized ``fsim_unitary``).
+    The undo step targets the state the ideal CZ cycle would have produced.
     """
     states = sic_states()
     preps = [one_cz_preparation(psi) for psi in states]
@@ -239,7 +231,7 @@ def build_circuit_angles(
 
     undo = np.zeros((len(variants), len(depths), NUM_STATES, 2, 2, NUM_ANGLES_PER_QUBIT_LAYER))
     for iv, variant in enumerate(variants):
-        cycle = cycle_unitary(reference_gate, variant)
+        cycle = cycle_unitary(CZ, variant)
         for idepth, depth in enumerate(depths):
             cycle_n = np.linalg.matrix_power(cycle, int(depth))
             for istate, psi in enumerate(states):
@@ -267,22 +259,3 @@ def simulate_return_probability(
     psi = np.linalg.matrix_power(implemented_cycle, depth) @ psi
     psi = compiled_layer(undo_angles_[1]) @ CZ @ compiled_layer(undo_angles_[0]) @ psi
     return float(abs(psi[0]) ** 2)
-
-
-def reference_gates_per_pair(
-    pair_names: Sequence[str],
-    reference_unitary: str,
-    characterized_angles: Dict[str, Sequence[float]],
-) -> Dict[str, np.ndarray]:
-    """Return the reference two-qubit gate for each pair.
-
-    With ``reference_unitary="characterized"``, pairs listed in ``characterized_angles`` use
-    ``fsim_unitary(Δθ, Δγ, Δφ)``; other pairs fall back to the ideal CZ.
-    """
-    gates = {}
-    for name in pair_names:
-        if reference_unitary == "characterized" and name in characterized_angles:
-            gates[name] = fsim_unitary(*characterized_angles[name])
-        else:
-            gates[name] = CZ
-    return gates

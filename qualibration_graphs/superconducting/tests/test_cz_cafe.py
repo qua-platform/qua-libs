@@ -45,11 +45,10 @@ def test_one_cz_preparation_reaches_every_state():
 
 
 @pytest.mark.parametrize("variant", ["cafe", "decaf"])
-@pytest.mark.parametrize("reference", [CZ, fsim_unitary(0.04, 0.03, -0.05)])
-def test_compiled_circuits_return_to_ground_with_reference_gate(variant, reference):
+def test_compiled_circuits_return_to_ground(variant):
     depths = list(range(0, 10))  # include odd depths
-    angles = build_circuit_angles([variant], depths, reference)
-    cycle = cycle_unitary(reference, variant)
+    angles = build_circuit_angles([variant], depths)
+    cycle = cycle_unitary(CZ, variant)
     for idepth, depth in enumerate(depths):
         for istate in range(16):
             p00 = simulate_return_probability(angles.preparation[istate], angles.undo[0, idepth, istate], cycle, depth)
@@ -57,16 +56,15 @@ def test_compiled_circuits_return_to_ground_with_reference_gate(variant, referen
 
 
 @pytest.mark.parametrize("variant", ["cafe", "decaf"])
-@pytest.mark.parametrize("reference", [CZ, fsim_unitary(0.04, 0.03, -0.05)])
-def test_switch_tables_reproduce_every_circuit(variant, reference):
+def test_switch_tables_reproduce_every_circuit(variant):
     """The tables played by the QUA switch cases (units of 2π) give back every compiled circuit."""
     depths = list(range(0, 10))
-    angles = build_circuit_angles([variant], depths, reference)
+    angles = build_circuit_angles([variant], depths)
     preparation = 2 * np.pi * angles.preparation_2pi()
     undo_circuits, undo_index = angles.undo_table_2pi()
     undo_circuits = 2 * np.pi * undo_circuits
     assert undo_index.shape == (1, len(depths), 16)
-    cycle = cycle_unitary(reference, variant)
+    cycle = cycle_unitary(CZ, variant)
     for idepth, depth in enumerate(depths):
         for istate in range(16):
             undo = undo_circuits[undo_index[0, idepth, istate]]
@@ -76,7 +74,7 @@ def test_switch_tables_reproduce_every_circuit(variant, reference):
 
 def test_undo_table_shares_circuits_between_depths():
     # With an ideal CZ, CZ^n is the identity for even n and CZ for odd n: 2 x 16 distinct circuits
-    _, index = build_circuit_angles(["cafe"], list(range(0, 17)), CZ).undo_table_2pi()
+    _, index = build_circuit_angles(["cafe"], list(range(0, 17))).undo_table_2pi()
     assert len(np.unique(index)) == 32
     assert np.array_equal(index[0, 0], index[0, 2])
 
@@ -89,7 +87,7 @@ def _random_unitary(rng, dim):
 def test_depth0_return_probability_is_state_independent_for_any_gate():
     """The n = 0 check in the analysis relies on this: any two-qubit gate error gives the same P(|00>)."""
     rng = np.random.default_rng(3)
-    angles = build_circuit_angles(["cafe"], [0], CZ)
+    angles = build_circuit_angles(["cafe"], [0])
     for _ in range(5):
         gate = _random_unitary(rng, 4)
         p = []
@@ -130,7 +128,7 @@ def _return_probability(prep, undo, cycle, depth, z_sign=1, y_sign=1):
 @pytest.mark.parametrize("z_sign,y_sign", [(-1, 1), (1, -1), (-1, -1)])
 def test_return_probability_is_independent_of_rotation_sign_conventions(z_sign, y_sign):
     """Flipping the sign of virtual Z or of the y90 axis must not change P(|00>)."""
-    angles = build_circuit_angles(["cafe", "decaf"], [0, 3, 6], CZ)
+    angles = build_circuit_angles(["cafe", "decaf"], [0, 3, 6])
     noisy_gate = fsim_unitary(0.05, 0.04, -0.06)
     for iv, variant in enumerate(["cafe", "decaf"]):
         cycle = cycle_unitary(noisy_gate, variant)
@@ -146,9 +144,9 @@ def _depolarize(rho, p):
     return (1 - p) * rho + p * np.eye(4) / 4
 
 
-def _simulate_cafe(gate, p_depol, variant, depths, reference=CZ):
+def _simulate_cafe(gate, p_depol, variant, depths):
     """Density-matrix simulation of the compiled circuits; every CZ (prep, cycle, undo) is noisy."""
-    angles = build_circuit_angles([variant], depths, reference)
+    angles = build_circuit_angles([variant], depths)
     fidelity = []
     for idepth, depth in enumerate(depths):
         p_return = []
@@ -168,9 +166,9 @@ def _simulate_cafe(gate, p_depol, variant, depths, reference=CZ):
     return np.array(fidelity)
 
 
-def _true_budget(gate, p_depol, reference=CZ):
+def _true_budget(gate, p_depol):
     eps_incoh = 3 * p_depol / 4
-    eps_coh = 1 - (4 + abs(np.trace(reference.conj().T @ gate)) ** 2) / 20
+    eps_coh = 1 - (4 + abs(np.trace(CZ.conj().T @ gate)) ** 2) / 20
     return eps_incoh, eps_coh
 
 
@@ -190,16 +188,6 @@ def test_fit_recovers_budget_from_simulated_circuits(angles, p_depol):
     assert fr.incoherent_error == pytest.approx(eps_incoh, rel=0.25, abs=1e-5)
     assert fr.coherent_error == pytest.approx(eps_coh, rel=0.05, abs=1e-5)
     assert 1 - fr.fidelity == pytest.approx(eps_incoh + eps_coh, rel=0.2)
-
-
-def test_fit_with_characterized_reference_removes_known_coherent_error():
-    angles = (0.02, 0.05, -0.04)
-    gate = fsim_unitary(*angles)
-    data = _simulate_cafe(gate, 0.006, "cafe", DEPTHS, reference=gate)
-    fr, _ = fit_cafe_curve(np.array(DEPTHS), data, np.full(len(DEPTHS), 1e-3), reference_gate=gate)
-    assert fr.success, fr.message
-    assert fr.coherent_error == pytest.approx(0, abs=1e-3)
-    assert fr.incoherent_error == pytest.approx(3 * 0.006 / 4, abs=1e-3)
 
 
 def test_decaf_fit_echoes_out_single_qubit_phase():

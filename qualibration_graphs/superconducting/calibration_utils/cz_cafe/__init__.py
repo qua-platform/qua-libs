@@ -15,7 +15,6 @@ from .circuits import (
     NUM_STATES,
     CafeCircuitAngles,
     build_circuit_angles,
-    reference_gates_per_pair,
 )
 from .parameters import Parameters
 from .plotting import plot_leakage, plot_raw_data_with_fit
@@ -36,5 +35,4 @@ __all__ = [
     "plot_raw_data_with_fit",
     "primary_variant",
     "process_raw_dataset",
-    "reference_gates_per_pair",
 ]

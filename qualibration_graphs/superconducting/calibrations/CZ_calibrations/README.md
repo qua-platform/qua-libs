@@ -493,7 +493,6 @@ Average gate fidelity falls with the number of CZ cycles $n$. The curvature of t
 
 - The **`cafe`** variant repeats the bare CZ. The **`decaf`** variant adds an X on both qubits after each CZ, which echoes out single-qubit phase errors and low-frequency Z noise; comparing the two shows how much of the coherent error is single-qubit phase.
 - A large **coherent** error means the gate is miscalibrated and sends you back to Stages 3–4. A dominant **incoherent** error means the gate is limited by decoherence or leakage, and recalibration will not fix it.
-- With `reference_unitary="characterized"`, the undo step uses an fSim model built from the per-pair angles `[Δθ, Δγ, Δφ]` in `characterized_angles`. The coherent error then measures how well that model predicts the gate.
 
 37c needs only calibrated single-qubit gates, the CZ and state-discriminating readout (GEF readout if `record_leakage=True`); it does not depend on 37a/37b. It stores its result under `fidelity["CAFE"]` (and `["DECAF"]`) on the CZ macro.
 

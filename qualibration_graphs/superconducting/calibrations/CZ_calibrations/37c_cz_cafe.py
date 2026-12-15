@@ -14,7 +14,6 @@ from calibration_utils.cz_cafe import (
     plot_raw_data_with_fit,
     primary_variant,
     process_raw_dataset,
-    reference_gates_per_pair,
 )
 from calibration_utils.cz_cafe.qua_utils import play_layer_cases
 from qm.qua import *
@@ -38,24 +37,20 @@ For each of the 16 states of a two-qubit SIC (a 2-design) and each repetition co
 1. Prepare the state from |00> with one CZ and single-qubit rotations (Appendix A).
 2. Apply the cycle n times. A cycle is the CZ macro; with the 'decaf' variant it is followed
    by X on both qubits, which echoes out single-qubit phase errors and low-frequency Z noise.
-3. Undo the state the reference cycle would have produced, again with one CZ, and measure
+3. Undo the state the ideal cycle would have produced, again with one CZ, and measure
    P(|00>).
 Single-qubit rotations use only y90 pulses and virtual Z, which makes P(|00>) independent of
-the sign conventions of both when the reference is the ideal CZ.
+the sign conventions of both.
 
 Analysis
 --------
 P(|00>) averaged over the 16 states is the average gate fidelity of n cycles. Coherent errors
 grow as n^2 and incoherent errors as n, so fitting Eq. (B9) of the paper versus n separates
 them. The node reports, per pair and variant:
-- F: cycle fidelity against the reference unitary, corrected for SPAM.
+- F: cycle fidelity against the ideal cycle, corrected for SPAM.
 - incoherent error: the infidelity left when coherent errors are removed.
 - coherent error: the infidelity left when incoherent errors are removed.
 A quadratic fit over the shallow depths (Eq. 8) is logged as a cross-check.
-
-With reference_unitary='characterized', the undo step uses an fSim unitary built from the
-per-pair angles [Δθ, Δγ, Δφ]; the coherent error then measures how well that model predicts
-the gate.
 
 Prerequisites:
 - Calibrated single-qubit gates (x180, y90) on both qubits.
@@ -64,8 +59,7 @@ Prerequisites:
 
 State update:
 - qp.macros[operation].fidelity["CAFE"] (and ["DECAF"] if measured) =
-  {"fidelity", "incoherent_error", "coherent_error", "spam"}. With a characterized reference
-  the keys are "CAFE_characterized_reference" / "DECAF_characterized_reference".
+  {"fidelity", "incoherent_error", "coherent_error", "spam"}.
 """
 
 # Be sure to include [Parameters, Quam] so the node has proper type hinting
@@ -117,16 +111,11 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     variants = _variants(node.parameters)
     record_leakage = node.parameters.record_leakage
 
-    # Precompute the single-qubit layer angles of every circuit, per pair (the undo step
-    # depends on the pair's reference unitary)
-    reference_gates = reference_gates_per_pair(
-        qubit_pairs.get_names(), node.parameters.reference_unitary, node.parameters.characterized_angles
-    )
-    node.namespace["reference_gates"] = reference_gates
-    circuit_angles = {name: build_circuit_angles(variants, depths, gate) for name, gate in reference_gates.items()}
+    # Precompute the single-qubit layer angles of every circuit (the same for every pair)
+    circuit_angles = build_circuit_angles(variants, depths)
     # Every angle is played as a compile-time constant, one switch case per circuit
-    preparation_layers = next(iter(circuit_angles.values())).preparation_2pi()
-    undo_tables = {name: angles.undo_table_2pi() for name, angles in circuit_angles.items()}
+    preparation_layers = circuit_angles.preparation_2pi()
+    undo_layers, undo_index = circuit_angles.undo_table_2pi()
 
     # Register the sweep axes to be added to the dataset when fetching data
     node.namespace["sweep_axes"] = {
@@ -144,7 +133,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
         depth_idx = declare(int)
         depth = declare(int)
         depths_qua = declare(int, value=depths)
-        undo_index_qua = [declare(int, value=undo_tables[qp.name][1].ravel().tolist()) for qp in qubit_pairs]
+        undo_index_qua = declare(int, value=undo_index.ravel().tolist())
         # Per-pair variables so that multiplexed pairs run in parallel
         count = [declare(int) for _ in range(num_qubit_pairs)]
         undo_case = [declare(int) for _ in range(num_qubit_pairs)]
@@ -180,7 +169,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             for ii, qp in multiplexed_qubit_pairs.items():
                                 assign(
                                     undo_case[ii],
-                                    undo_index_qua[ii][(iv * len(depths) + depth_idx) * NUM_STATES + state_idx],
+                                    undo_index_qua[(iv * len(depths) + depth_idx) * NUM_STATES + state_idx],
                                 )
                             # Reset the qubits and their frames
                             for qp in multiplexed_qubit_pairs.values():
@@ -190,7 +179,6 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             align()
 
                             for ii, qp in multiplexed_qubit_pairs.items():
-                                undo_layers = undo_tables[qp.name][0]
                                 # 1. Prepare the SIC state with one CZ
                                 play_layer_cases(qp, state_idx, preparation_layers[:, 0])
                                 qp.macros[operation].apply()
@@ -201,7 +189,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                                     if variant == "decaf":
                                         qp.qubit_control.xy.play("x180")
                                         qp.qubit_target.xy.play("x180")
-                                # 3. Undo the state expected from the reference cycle
+                                # 3. Undo the state expected from the ideal cycle
                                 play_layer_cases(qp, undo_case[ii], undo_layers[:, 0])
                                 qp.macros[operation].apply()
                                 play_layer_cases(qp, undo_case[ii], undo_layers[:, 1])
@@ -285,10 +273,7 @@ def load_data(node: QualibrationNode[Parameters, Quam]):
     node.load_from_id(node.parameters.load_data_id)
     node.parameters.load_data_id = load_data_id
     # Get the active qubit pairs from the loaded node parameters
-    node.namespace["qubit_pairs"] = qubit_pairs = get_qubit_pairs(node)
-    node.namespace["reference_gates"] = reference_gates_per_pair(
-        qubit_pairs.get_names(), node.parameters.reference_unitary, node.parameters.characterized_angles
-    )
+    node.namespace["qubit_pairs"] = get_qubit_pairs(node)
 
 
 # %% {Analyse_data}
@@ -332,7 +317,6 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
 def update_state(node: QualibrationNode[Parameters, Quam]):
     """Store the CAFE error budget of every successful fit in the CZ macro's fidelity dictionary."""
     operation = node.parameters.operation
-    suffix = "" if node.parameters.reference_unitary == "ideal" else "_characterized_reference"
     with node.record_state_updates():
         for qp in node.namespace["qubit_pairs"]:
             if node.outcomes[qp.name] == "failed":
@@ -341,7 +325,7 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
             for variant, fr in node.results["fit_results"][qp.name].items():
                 if not fr["success"]:
                     continue
-                qp.macros[operation].fidelity[f"{variant.upper()}{suffix}"] = {
+                qp.macros[operation].fidelity[variant.upper()] = {
                     "fidelity": fr["fidelity"],
                     "incoherent_error": fr["incoherent_error"],
                     "coherent_error": fr["coherent_error"],

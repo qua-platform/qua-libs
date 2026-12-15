@@ -6,10 +6,10 @@ The state-averaged return probability F_n after n cycles is fitted with Eq. (B9)
 paper, for a cycle that applies the unitary C with probability 1 - p_depol and fully
 depolarizes otherwise:
 
-    F_n = 1/d + (1 - p)^n [ (d + |tr((C_ref^†)^n C^n)|^2) / (d (d + 1)) - 1/d ] - eps_spam,
+    F_n = 1/d + (1 - p)^n [ (d + |tr((C_ideal^†)^n C^n)|^2) / (d (d + 1)) - 1/d ] - eps_spam,
 
-with d = 4. C is built from ``fsim_unitary(Δθ, Δγ, Δφ)`` (Eq. 2) and C_ref from the
-reference gate, both followed by X⊗X for DECAF. With an ideal CZ reference this is Eq. (4).
+with d = 4. C is built from ``fsim_unitary(Δθ, Δγ, Δφ)`` (Eq. 2) and C_ideal from the
+ideal CZ, both followed by X⊗X for DECAF. This is Eq. (4) of the paper.
 
 The error budget follows Eqs. (5)-(7), evaluating the fitted curve at n = 1:
 
@@ -66,7 +66,7 @@ class FitResults:
     variant: str
     success: bool
     fidelity: float = float("nan")
-    """Average gate fidelity of one cycle against the reference, corrected for SPAM (Eq. 5)."""
+    """Average gate fidelity of one cycle against the ideal cycle, corrected for SPAM (Eq. 5)."""
     fidelity_error: float = float("nan")
     incoherent_error: float = float("nan")
     """Infidelity with coherent errors removed (Eq. 6)."""
@@ -98,18 +98,17 @@ def model_fidelity(
     delta_phi: float,
     spam: float,
     variant: str = "cafe",
-    reference_gate: np.ndarray = CZ,
 ) -> np.ndarray:
     """State-averaged return probability after ``depths`` cycles (Eq. B9 minus SPAM)."""
     depths = np.asarray(depths, dtype=int)
     cycle = cycle_unitary(fsim_unitary(delta_theta, delta_gamma, delta_phi), variant)
-    cycle_ref = cycle_unitary(reference_gate, variant)
+    cycle_ref = cycle_unitary(CZ, variant)
     overlap_sq = np.array([_overlap_sq(cycle, cycle_ref, int(n)) for n in depths])
     return _fidelity_from_overlap(depths, p_depol, overlap_sq) - spam
 
 
 def _overlap_sq(cycle: np.ndarray, cycle_ref: np.ndarray, n: int) -> float:
-    """|tr((C_ref^†)^n C^n)|^2."""
+    """|tr((C_ideal^†)^n C^n)|^2."""
     return float(abs(np.trace(np.linalg.matrix_power(cycle_ref.conj().T, n) @ np.linalg.matrix_power(cycle, n))) ** 2)
 
 
@@ -118,13 +117,13 @@ def _fidelity_from_overlap(depths: np.ndarray, p_depol: float, overlap_sq: np.nd
     return 1 / DIM + survival * ((DIM + overlap_sq) / (DIM * (DIM + 1)) - 1 / DIM)
 
 
-def error_budget(params: np.ndarray, variant: str, reference_gate: np.ndarray) -> np.ndarray:
+def error_budget(params: np.ndarray, variant: str) -> np.ndarray:
     """Return (1 - F, eps_incoh, eps_coh) from the fitted parameters (Eqs. 5-7)."""
     p_depol, delta_theta, delta_gamma, delta_phi, spam = params
     norm = 1 - spam
-    f1 = model_fidelity([1], p_depol, delta_theta, delta_gamma, delta_phi, spam, variant, reference_gate)[0]
+    f1 = model_fidelity([1], p_depol, delta_theta, delta_gamma, delta_phi, spam, variant)[0]
     f1_no_coherent = _fidelity_from_overlap(np.array([1]), p_depol, np.array([DIM**2]))[0] - spam
-    f1_no_incoherent = model_fidelity([1], 0.0, delta_theta, delta_gamma, delta_phi, spam, variant, reference_gate)[0]
+    f1_no_incoherent = model_fidelity([1], 0.0, delta_theta, delta_gamma, delta_phi, spam, variant)[0]
     return np.array([1 - f1 / norm, 1 - f1_no_coherent / norm, 1 - f1_no_incoherent / norm])
 
 
@@ -145,7 +144,6 @@ def fit_cafe_curve(
     fidelity: np.ndarray,
     sigma: np.ndarray,
     variant: str = "cafe",
-    reference_gate: np.ndarray = CZ,
     quadratic_max_depth: int = 4,
 ) -> Tuple[FitResults, np.ndarray]:
     """Fit one CAFE curve and return the fit results and the best-fit parameter vector."""
@@ -162,7 +160,7 @@ def fit_cafe_curve(
         return params
 
     def residuals(x: np.ndarray) -> np.ndarray:
-        model = model_fidelity(depths, *full_params(x), variant=variant, reference_gate=reference_gate)
+        model = model_fidelity(depths, *full_params(x), variant=variant)
         return (model - fidelity) / sigma
 
     finite = np.isfinite(fidelity)
@@ -194,10 +192,10 @@ def fit_cafe_curve(
     cov = np.zeros((len(PARAM_NAMES), len(PARAM_NAMES)))
     cov[np.ix_(free, free)] = cov_free
 
-    budget = error_budget(params, variant, reference_gate)
-    budget_err = _propagate(lambda p: error_budget(p, variant, reference_gate), params, cov)
+    budget = error_budget(params, variant)
+    budget_err = _propagate(lambda p: error_budget(p, variant), params, cov)
 
-    model = model_fidelity(depths, *params, variant=variant, reference_gate=reference_gate)
+    model = model_fidelity(depths, *params, variant=variant)
     ss_res = float(np.sum((fidelity - model) ** 2))
     ss_tot = float(np.sum((fidelity - fidelity.mean()) ** 2))
     r_squared = 1 - ss_res / ss_tot if ss_tot > 0 else float("nan")
@@ -326,7 +324,6 @@ def process_raw_dataset(ds: xr.Dataset, node: QualibrationNode) -> xr.Dataset:
 
 def fit_raw_data(ds: xr.Dataset, node: QualibrationNode) -> Tuple[xr.Dataset, Dict[str, Dict[str, FitResults]]]:
     """Fit every (qubit pair, variant) CAFE curve and add the fitted curves to the dataset."""
-    reference_gates: Dict[str, np.ndarray] = node.namespace["reference_gates"]
     quadratic_max_depth = node.parameters.quadratic_fit_max_depth
 
     depths = ds.depth.values
@@ -346,14 +343,13 @@ def fit_raw_data(ds: xr.Dataset, node: QualibrationNode) -> Tuple[xr.Dataset, Di
                 sel.fidelity.values,
                 sel.fidelity_std.values,
                 variant=variant,
-                reference_gate=reference_gates[qp_name],
                 quadratic_max_depth=quadratic_max_depth,
             )
             if 0 in depths and "p_return" in sel:
                 _flag_inconsistent_depth0(fr, sel.p_return.sel(depth=0).values, node.parameters.num_shots)
             fit_results[qp_name][variant] = fr
             if np.all(np.isfinite(params)):
-                curves[iq, iv] = model_fidelity(depth_fine, *params, variant, reference_gates[qp_name])
+                curves[iq, iv] = model_fidelity(depth_fine, *params, variant)
             if np.isfinite(fr.quadratic.fidelity):
                 quad_curves[iq, iv] = _quadratic_curve(depths, sel, fr.quadratic.max_depth, depth_fine)
 

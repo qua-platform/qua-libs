@@ -2,7 +2,7 @@
 
 # pylint: disable=too-few-public-methods
 
-from typing import ClassVar, Dict, List, Literal
+from typing import ClassVar, List, Literal
 
 from qualibrate import NodeParameters
 from qualibrate.core.parameters import RunnableParameters
@@ -25,12 +25,6 @@ class NodeSpecificParameters(RunnableParameters):
     variants: List[Literal["cafe", "decaf"]] = ["cafe"]
     """Cycle variants to measure. 'cafe' repeats the CZ; 'decaf' adds X on both qubits after each CZ,
     which echoes out single-qubit phase errors and low-frequency Z noise. Default is ['cafe']."""
-    reference_unitary: Literal["ideal", "characterized"] = "ideal"
-    """Reference unitary used to undo the state: the ideal CZ, or a characterized CZ built from
-    ``characterized_angles``. Default is 'ideal'."""
-    characterized_angles: Dict[str, List[float]] = {}
-    """Per qubit pair name, [Δθ, Δγ, Δφ] in radians: swap angle, single-qubit phase and conditional-phase
-    error of the characterized CZ (Eq. 2 of arXiv:2303.17565). Pairs not listed use the ideal CZ."""
     quadratic_fit_max_depth: int = 4
     """Largest n used in the quadratic cross-check fit (Eq. 8). Default is 4."""
     record_leakage: bool = False
