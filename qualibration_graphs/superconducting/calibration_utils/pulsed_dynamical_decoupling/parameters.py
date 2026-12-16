@@ -107,32 +107,7 @@ def restore_parameter_groups(parameters) -> None:
         value = getattr(parameters, name, None)
         group = field.annotation
         if isinstance(value, dict) and isinstance(group, type) and issubclass(group, BaseModel):
-            value = dict(value)
-            for old in LEGACY_INITIAL_STATE_NAMES:  # runs saved before the rename to initial_states
-                if f"{old}s" in value and "initial_states" not in value:
-                    value["initial_states"] = value.pop(f"{old}s")
             setattr(parameters, name, group.model_validate(value))
-
-
-#: Names the initial-state axis had before it became "initial_state" (06c: "state", 06d: "case").
-LEGACY_INITIAL_STATE_NAMES = ("state", "case")
-
-
-def rename_legacy_initial_state(ds):
-    """Rename a loaded dataset's old initial-state axis ("state" or "case") to "initial_state"; other data unchanged.
-
-    A measured qubit state saved as the data variable "state" is not a dimension, so it is left alone.
-    """
-    if ds is None:
-        return ds
-    if "initial_state" not in ds.dims:
-        for old in LEGACY_INITIAL_STATE_NAMES:
-            if old in ds.dims:
-                ds = ds.rename({old: "initial_state"})
-                break
-    if "qubit_state" in ds.data_vars and "state" not in ds.data_vars:  # one 06c version saved the measured state so
-        ds = ds.rename({"qubit_state": "state"})
-    return ds
 
 
 def get_tau_values(node_parameters: Parameters) -> np.ndarray:

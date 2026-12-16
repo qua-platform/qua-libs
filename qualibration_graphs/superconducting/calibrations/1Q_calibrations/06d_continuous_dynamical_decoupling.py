@@ -14,7 +14,7 @@ from quam_config import Quam
 from quam.components.pulses import SquarePulse
 from quam_builder.architecture.superconducting.custom_gates import DDCwMacro
 from quam_builder.architecture.superconducting.custom_gates.dynamical_decoupling import play_dd_cw_drive
-from calibration_utils.pulsed_dynamical_decoupling import rename_legacy_initial_state, restore_parameter_groups
+from calibration_utils.pulsed_dynamical_decoupling import restore_parameter_groups
 from calibration_utils.continuous_dynamical_decoupling import (
     Parameters,
     get_spin_lock_schedule,
@@ -261,9 +261,6 @@ def load_data(node: QualibrationNode[Parameters, Quam]):
     load_data_id = node.parameters.load_data_id
     node.load_from_id(node.parameters.load_data_id)
     restore_parameter_groups(node.parameters)  # nested groups are loaded as dicts
-    for key in ("ds_raw", "ds_fit"):  # runs saved before the axis became "initial_state"
-        if key in node.results:
-            node.results[key] = rename_legacy_initial_state(node.results[key])
     node.parameters.load_data_id = load_data_id
     node.namespace["qubits"] = get_qubits(node)
 
