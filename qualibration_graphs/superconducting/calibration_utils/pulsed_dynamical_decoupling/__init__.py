@@ -13,10 +13,14 @@ from .analysis import (
     fit_dd_tau_data,
     fit_shared_floor_curves,
     log_tau_fitted_results,
+    DD_VARIANTS,
+    select_dd_reference,
 )
 from .plotting import plot_tau_decay_curves, plot_t2_vs_tau, plot_tau_noise_spectrum, plot_noise_spectrum
 
 __all__ = [
+    "DD_VARIANTS",
+    "select_dd_reference",
     "Parameters",
     "prep_operation",
     "restore_parameter_groups",

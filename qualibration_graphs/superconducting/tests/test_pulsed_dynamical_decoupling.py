@@ -305,3 +305,26 @@ def test_parameter_groups_are_restored_after_loading():
         restore_parameter_groups(loaded)
         assert not isinstance(getattr(loaded, attr), dict)
     assert loaded.lock.rotary_echo is True and loaded.decision.max_relative_T1rho_loss == 0.05
+
+
+# --- Choice of macros["dd"] -----------------------------------------------------------------------------------------
+
+
+def test_dd_reference_picks_the_longest_t2():
+    from quam_builder.architecture.superconducting.custom_gates import DDCwMacro, DDMacro, EchoMacro
+    from quam_builder.architecture.superconducting.qubit import FixedFrequencyTransmon
+    from calibration_utils.pulsed_dynamical_decoupling import select_dd_reference
+
+    q = FixedFrequencyTransmon(id="q0")
+    assert select_dd_reference(q) == "dd_echo"  # nothing known: the echo, added if missing
+    assert isinstance(q.macros["dd"], EchoMacro)
+    q.macros["dd_pulsed"], q.macros["dd_cw"] = DDMacro(tau=48e-9), DDCwMacro()
+    q.T2echo, q.T2dd, q.T2dd_cw = 20e-6, 80e-6, 60e-6
+    assert select_dd_reference(q) == "dd_pulsed" and q.macros.get_raw_value("dd") == "#./dd_pulsed"
+    q.T2dd_cw = 90e-6
+    assert select_dd_reference(q) == "dd_cw"
+    q.T2echo = 100e-6
+    assert select_dd_reference(q) == "dd_echo"
+    q.T2echo, q.T2dd, q.T2dd_cw = 40e-6, 41e-6, None
+    assert select_dd_reference(q, {"dd_pulsed": 2e-6}) == "dd_echo"  # better, but within one sigma
+    assert select_dd_reference(q, {"dd_pulsed": 0.5e-6}) == "dd_pulsed"
