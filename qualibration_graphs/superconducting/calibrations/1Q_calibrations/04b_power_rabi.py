@@ -250,7 +250,7 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
 
             operation = q.xy.operations[node.parameters.operation]
             operation.amplitude = node.results["fit_results"][q.name]["opt_amp"]
-            if node.parameters.operation == "x180":
+            if node.parameters.operation == "x180" and node.parameters.update_x90:
                 q.xy.operations["x90"].amplitude = node.results["fit_results"][q.name]["opt_amp"] / 2
 
 
