@@ -9,6 +9,7 @@ import numpy as np
 import xarray as xr
 from scipy.optimize import least_squares
 
+from quam_builder.architecture.superconducting.custom_gates import EchoMacro
 from qualibrate import QualibrationNode
 
 from qualibration_libs.data import convert_IQ_to_V
@@ -437,3 +438,23 @@ def _at_edge(i_best: int, i_sel: int, n: int) -> bool:
     """True if the best tau is the shortest scanned (shorter could be better) or the selection is the longest
     scanned (longer could still be within the budget)."""
     return n > 1 and (i_best == 0 or i_sel == n - 1)
+
+
+#: Idle-protection variant -> qubit field holding its coherence time.
+DD_VARIANTS = {"dd_echo": "T2echo", "dd_pulsed": "T2dd", "dd_cw": "T2dd_cw"}
+
+
+def select_dd_reference(qubit, errors: Optional[Dict[str, float]] = None, margin_sigma: float = 1.0) -> str:
+    """Point qubit.macros["dd"] at the variant with the longest T2 (the echo if none is known); return its name.
+
+    Each T2 counts minus margin_sigma times its error (errors by variant name, 0 if not given), so a variant has to
+    win by more than its error bar.
+    """
+    errors = errors or {}
+    if "dd_echo" not in qubit.macros:
+        qubit.macros["dd_echo"] = EchoMacro()
+    T2 = {name: getattr(qubit, field, None) for name, field in DD_VARIANTS.items() if name in qubit.macros}
+    score = {n: t - margin_sigma * errors.get(n, 0.0) for n, t in T2.items() if t is not None and np.isfinite(t)}
+    choice = max(score, key=score.get) if score else "dd_echo"
+    qubit.macros["dd"] = f"#./{choice}"
+    return choice

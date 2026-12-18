@@ -15,6 +15,7 @@ import json
 from qualang_tools.units import unit
 from quam_config import Quam
 from quam_builder.builder.superconducting.add_default_pulses import add_DragCosine_pulses
+from quam_builder.architecture.superconducting.custom_gates import EchoMacro
 import numpy as np
 from pprint import pprint
 
@@ -144,6 +145,10 @@ for k, q in enumerate(machine.qubits):
         alpha=0.0,
         detuning=0,
     )
+    # Idle protection: two pi pulses spread over any idle window; macros["dd"] is the variant in use, which the DD
+    # nodes (06c, 06d) move to pulsed or continuous DD when that protects the qubit better
+    machine.qubits[q].macros["dd_echo"] = EchoMacro()
+    machine.qubits[q].macros["dd"] = "#./dd_echo"
     # Single Gaussian flux pulse
     # from quam_builder.common.pulses import GaussianPulse
     # if hasattr(machine.qubits[q], "z"):

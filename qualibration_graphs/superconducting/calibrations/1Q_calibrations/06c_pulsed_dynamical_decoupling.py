@@ -14,7 +14,7 @@ from quam_config import Quam
 from quam_builder.architecture.superconducting.custom_gates import DDMacro
 from quam_builder.architecture.superconducting.custom_gates.dynamical_decoupling import get_dd_sequence, play_dd_blocks
 from calibration_utils.pulsed_dynamical_decoupling import (
-    rename_legacy_initial_state,
+    select_dd_reference,
     restore_parameter_groups,
     Parameters,
     get_tau_sweep_schedule,
@@ -56,11 +56,14 @@ with one correlation time, e.g. residual thermal photons in the readout resonato
 Prerequisites:
     - Calibrated qubit frequency (06a_ramsey) and x90, y90, x180, y180 pulses (04b_power_rabi, 10b_drag_calibration).
     - T1 (05_T1): sets the default scan length (3 x 2T1) and the 2T1 reference line.
+    - T2echo (06b_echo), optional: without it the echo is not compared when choosing macros["dd"].
     - Flux point set if relevant (qubit.z.flux_point).
 
 State update:
-    - qubit.macros["dd"] (sequence, tau = tau_opt) and qubit.T2dd (T2_avg there): the idle DD used for example on QEC
-      data qubits during ancilla readout.
+    - qubit.macros["dd_pulsed"] (sequence, tau = tau_opt) and qubit.T2dd (T2_avg there).
+    - qubit.macros["dd"]: a reference to the idle protection with the longest T2 among dd_echo (T2echo), dd_pulsed
+      (T2dd) and dd_cw (T2dd_cw), used for example on QEC data qubits during ancilla readout. The new T2dd counts minus
+      uncertainty_margin_sigma times its error. Adds the default dd_echo if missing.
     - qubit.extras["dd_<SEQ>_tau_opt"], ["dd_<SEQ>_T2_avg"], ["dd_<SEQ>_T2_parallel"], ["dd_<SEQ>_T2_perpendicular"]
       (diagnostics, one set per sequence)
 """
@@ -211,9 +214,6 @@ def load_data(node: QualibrationNode[Parameters, Quam]):
     load_data_id = node.parameters.load_data_id
     node.load_from_id(node.parameters.load_data_id)
     restore_parameter_groups(node.parameters)  # nested groups are loaded as dicts
-    for key in ("ds_raw", "ds_fit"):  # runs saved before the axis became "initial_state"
-        if key in node.results:
-            node.results[key] = rename_legacy_initial_state(node.results[key])
     node.parameters.load_data_id = load_data_id
     node.namespace["qubits"] = get_qubits(node)
 
@@ -250,19 +250,23 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
 # %% {Update_state}
 @node.run_action(skip_if=node.parameters.simulate)
 def update_state(node: QualibrationNode[Parameters, Quam]):
-    """Set the idle macro qubit.macros["dd"] (sequence, tau_opt) and qubit.T2dd, and store the per-sequence diagnostics
-    in extras, if the fit was successful."""
+    """Set the pulsed DD variant qubit.macros["dd_pulsed"] (sequence, tau_opt) and qubit.T2dd, point qubit.macros["dd"]
+    at the best idle protection, and store the per-sequence diagnostics in extras, if the fit was successful."""
     with node.record_state_updates():
         for q in node.namespace["qubits"]:
             if node.outcomes[q.name] == "failed":
                 continue
             r = node.results["fit_results"][q.name]
-            # Idle DD: this sequence at tau_opt, and the state-averaged T2 there
-            if not isinstance(q.macros.get("dd"), DDMacro):
-                q.macros["dd"] = DDMacro()
-            q.macros["dd"].sequence = r["sequence"]
-            q.macros["dd"].tau = r["tau_opt"]
+            # Pulsed DD variant: this sequence at tau_opt, and the state-averaged T2 there
+            if not isinstance(q.macros.get("dd_pulsed"), DDMacro):
+                q.macros["dd_pulsed"] = DDMacro()
+            q.macros["dd_pulsed"].sequence = r["sequence"]
+            q.macros["dd_pulsed"].tau = r["tau_opt"]
             q.T2dd = r["T2_avg"]
+            # Idle protection: macros["dd"] -> the variant with the longest T2 (echo, pulsed or continuous DD)
+            margin = node.parameters.decision.uncertainty_margin_sigma
+            choice = select_dd_reference(q, {"dd_pulsed": r["T2_avg_error"]}, margin)
+            node.log(f"{q.name}: dd -> {choice}")
             # Diagnostics, one set per sequence
             prefix = f"dd_{r['sequence']}"
             q.extras[f"{prefix}_tau_opt"] = r["tau_opt"]

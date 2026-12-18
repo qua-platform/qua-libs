@@ -14,7 +14,10 @@ from quam_config import Quam
 from quam.components.pulses import SquarePulse
 from quam_builder.architecture.superconducting.custom_gates import DDCwMacro
 from quam_builder.architecture.superconducting.custom_gates.dynamical_decoupling import play_dd_cw_drive
-from calibration_utils.pulsed_dynamical_decoupling import rename_legacy_initial_state, restore_parameter_groups
+from calibration_utils.pulsed_dynamical_decoupling import (
+    restore_parameter_groups,
+    select_dd_reference,
+)
 from calibration_utils.continuous_dynamical_decoupling import (
     Parameters,
     get_spin_lock_schedule,
@@ -65,6 +68,8 @@ Prerequisites:
 State update:
     - qubit.xy.operations["dd_cw"] (flat drive with the amplitude of the selected Omega), qubit.macros["dd_cw"] (Omega,
       lock axis, rotary echo) and qubit.T2dd_cw (T1rho_avg there): the continuous idle DD.
+    - qubit.macros["dd"]: a reference to the idle protection with the longest T2 (dd_echo, dd_pulsed or dd_cw; see
+      node 06c). Adds the default dd_echo if missing.
     - qubit.extras["dd_cw_<axis>_rabi_frequency"], ["dd_cw_<axis>_amplitude_scale"], ["dd_cw_<axis>_T2_avg"],
       ["dd_cw_<axis>_T2_parallel"], ["dd_cw_<axis>_T2_perpendicular"] (diagnostics)
 """
@@ -261,9 +266,6 @@ def load_data(node: QualibrationNode[Parameters, Quam]):
     load_data_id = node.parameters.load_data_id
     node.load_from_id(node.parameters.load_data_id)
     restore_parameter_groups(node.parameters)  # nested groups are loaded as dicts
-    for key in ("ds_raw", "ds_fit"):  # runs saved before the axis became "initial_state"
-        if key in node.results:
-            node.results[key] = rename_legacy_initial_state(node.results[key])
     node.parameters.load_data_id = load_data_id
     node.namespace["qubits"] = get_qubits(node)
 
@@ -297,8 +299,8 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
 # %% {Update_state}
 @node.run_action(skip_if=node.parameters.simulate)
 def update_state(node: QualibrationNode[Parameters, Quam]):
-    """Set the continuous idle DD (qubit.xy.operations["dd_cw"], qubit.macros["dd_cw"], qubit.T2dd_cw) and store the
-    diagnostics in extras, if the fit was successful."""
+    """Set the continuous idle DD (qubit.xy.operations["dd_cw"], qubit.macros["dd_cw"], qubit.T2dd_cw), point
+    qubit.macros["dd"] at the best idle protection, and store the diagnostics in extras, if the fit was successful."""
     with node.record_state_updates():
         for q in node.namespace["qubits"]:
             if node.outcomes[q.name] == "failed":
@@ -317,6 +319,10 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
             q.macros["dd_cw"].lock_axis = r["lock_axis"]
             q.macros["dd_cw"].rotary_echo = bool(r["rotary_echo"])
             q.T2dd_cw = r["T1rho_avg"]
+            # Idle protection: macros["dd"] -> the variant with the longest T2 (echo, pulsed or continuous DD)
+            margin = node.parameters.decision.uncertainty_margin_sigma
+            choice = select_dd_reference(q, {"dd_cw": r["T1rho_avg_error"]}, margin)
+            node.log(f"{q.name}: dd -> {choice}")
             # Diagnostics
             prefix = f"dd_cw_{r['lock_axis']}"
             q.extras[f"{prefix}_rabi_frequency"] = r["rabi_frequency"]

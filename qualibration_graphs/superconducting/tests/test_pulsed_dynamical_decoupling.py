@@ -19,7 +19,6 @@ from calibration_utils.pulsed_dynamical_decoupling import (  # noqa: E402
 from calibration_utils.pulsed_dynamical_decoupling.analysis import fit_tau_raw_data  # noqa: E402
 from calibration_utils.pulsed_dynamical_decoupling.parameters import (  # noqa: E402
     Parameters,
-    rename_legacy_initial_state,
     restore_parameter_groups,
 )
 from quam_builder.architecture.superconducting.custom_gates.dynamical_decoupling import (  # noqa: E402
@@ -116,21 +115,6 @@ def test_state_discrimination_reads_the_measured_state():
     np.testing.assert_allclose(ds_fit.T2.sel(qubit="q1", initial_state="perpendicular").values, T2, rtol=0.1)
     assert "state" not in ds_fit.dims and "state" not in ds_fit.coords  # only the initial_state axis
     assert "q1" in fit_results
-
-
-@pytest.mark.parametrize("old", ["state", "case"])
-def test_runs_saved_with_the_old_axis_name_still_load(old):
-    """06c runs saved the initial-state axis as "state", 06d runs as "case"; both load as "initial_state"."""
-    ds = xr.Dataset({"I": ((old, "point"), np.zeros((2, 3)))}, coords={old: ["parallel", "perpendicular"]})
-    assert list(rename_legacy_initial_state(ds).initial_state.values) == ["parallel", "perpendicular"]
-    # A measured qubit state saved as the data variable "state" is not an axis and stays as it is
-    new = xr.Dataset({"state": (("initial_state", "point"), np.zeros((2, 3)))})
-    assert rename_legacy_initial_state(new) is new
-
-    p = Parameters()
-    p.sequence = {**p.sequence.model_dump(exclude={"initial_states"}), f"{old}s": ["parallel"]}
-    restore_parameter_groups(p)
-    assert p.sequence.initial_states == ["parallel"]
 
 
 def test_selection_is_longest_tau_within_loss():
@@ -321,3 +305,26 @@ def test_parameter_groups_are_restored_after_loading():
         restore_parameter_groups(loaded)
         assert not isinstance(getattr(loaded, attr), dict)
     assert loaded.lock.rotary_echo is True and loaded.decision.max_relative_T1rho_loss == 0.05
+
+
+# --- Choice of macros["dd"] -----------------------------------------------------------------------------------------
+
+
+def test_dd_reference_picks_the_longest_t2():
+    from quam_builder.architecture.superconducting.custom_gates import DDCwMacro, DDMacro, EchoMacro
+    from quam_builder.architecture.superconducting.qubit import FixedFrequencyTransmon
+    from calibration_utils.pulsed_dynamical_decoupling import select_dd_reference
+
+    q = FixedFrequencyTransmon(id="q0")
+    assert select_dd_reference(q) == "dd_echo"  # nothing known: the echo, added if missing
+    assert isinstance(q.macros["dd"], EchoMacro)
+    q.macros["dd_pulsed"], q.macros["dd_cw"] = DDMacro(tau=48e-9), DDCwMacro()
+    q.T2echo, q.T2dd, q.T2dd_cw = 20e-6, 80e-6, 60e-6
+    assert select_dd_reference(q) == "dd_pulsed" and q.macros.get_raw_value("dd") == "#./dd_pulsed"
+    q.T2dd_cw = 90e-6
+    assert select_dd_reference(q) == "dd_cw"
+    q.T2echo = 100e-6
+    assert select_dd_reference(q) == "dd_echo"
+    q.T2echo, q.T2dd, q.T2dd_cw = 40e-6, 41e-6, None
+    assert select_dd_reference(q, {"dd_pulsed": 2e-6}) == "dd_echo"  # better, but within one sigma
+    assert select_dd_reference(q, {"dd_pulsed": 0.5e-6}) == "dd_pulsed"
