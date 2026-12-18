@@ -18,6 +18,7 @@ import numpy as np
 from qualang_tools.units import unit
 from quam_builder.architecture.superconducting.custom_gates.flux_tunable_transmon_pair.two_qubit_gates import CZGate
 from quam_builder.builder.superconducting.add_default_pulses import add_DragCosine_pulses
+from quam_builder.architecture.superconducting.custom_gates import EchoMacro
 from quam_config import Quam
 
 from quam.components.pulses import SquarePulse
@@ -214,6 +215,10 @@ for k, q in enumerate(machine.qubits):
         alpha=0.0,
         detuning=0,
     )
+    # Idle protection: two pi pulses spread over any idle window; macros["dd"] is the variant in use, which the DD
+    # nodes (06c, 06d) move to pulsed or continuous DD when that protects the qubit better
+    machine.qubits[q].macros["dd_echo"] = EchoMacro()
+    machine.qubits[q].macros["dd"] = "#./dd_echo"
     # If the qubit xy drive and readout are on the same MW-FEM and they don't need to play simultaneously they can share
     # the same core to save resources. Lines are left commented for precaution so the user can decide on their implementation.
 
