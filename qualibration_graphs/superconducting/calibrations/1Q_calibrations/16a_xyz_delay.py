@@ -4,6 +4,8 @@ from dataclasses import asdict
 import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
+
+from qualibrate import ActionType
 from calibration_utils.xyz_delay import (
     Parameters,
     fit_raw_data,
@@ -15,7 +17,7 @@ from calibration_utils.xyz_delay import (
 from qm.qua import *
 from qualang_tools.multi_user import qm_session
 from qualang_tools.results import progress_counter
-from qualang_tools.units import unit
+from qualang_tools.loops import from_array
 from qualibrate import QualibrationNode
 from qualibration_libs.data import XarrayDataFetcher
 from qualibration_libs.parameters import get_qubits
@@ -25,14 +27,14 @@ from quam_config import Quam
 # %% {Description}
 description = """
         XY-Z DELAY CALIBRATION
-This calibration determines the relative delay between the microwave XY control line (e.g. x180) and the Z line (flux)
-for each qubit. The goal is to ensure that the flux pulse reaches the qubit at the same time as the XY drive and correct
-for any latency differences between the two control lines. By applying the XY and Z pulses simultaneously, the qubit
-frequency is shifted during the XY rotation, which can lead to incomplete rotations if the pulses are not properly aligned
-in time. By inserting variable leading / trailing zeros around the fixed XY and Z pulse shapes, the sequence scans the
-relative timing at 1ns resolution and measures the qubit state for two initial preparations
-(|e> created by an initial x180 and |g> with identity). The resulting population (or I/Q) versus relative timing is
-fitted to extract the optimal flux delay that best aligns the Z pulse with the XY drive (see Chen PhD thesis, p.108).
+This calibration measures relative delay between the microwave XY control line (e.g. x180) and the Z line (flux)
+for each qubit to correct any relative latencies between the two control lines such that the flux pulse and XY drive
+arrive at the qubit simultaneously.
+Maximal pulse overlap results in detuning of the XY drive pulse, minimizing population transfer.
+To enable arbitrary scan range with minimal overhead, delays are scanned using a combination of wait() and baking
+for coarse and fine delays, respectively.
+The qubit is alternately prepared in {|g>,|e>} to extract a population difference that is fitted to an empirical
+symmetric trapezoidal profile (see Chen PhD thesis, p.108).
 
 Prerequisites:
     - Having calibrated a pi-pulse (x180) for the given qubit.
@@ -44,7 +46,7 @@ State update:
 
 # Be sure to include [Parameters, Quam] so the node has proper type hinting
 node = QualibrationNode[Parameters, Quam](
-    name="16_XY_Z_delay",  # Name should be unique
+    name="16a_XY_Z_delay_wide",  # Name should be unique
     description=description,  # Describe what the node is doing, which is also reflected in the QUAlibrate GUI
     parameters=Parameters(),  # Node parameters defined under quam_experiment/experiments/node_name
     machine=Quam.load(),
@@ -66,62 +68,57 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     Create the sweep axes and generate the QUA program from the pulse sequence and the
     node parameters.
     """
-    # Class containing tools to help handling units and conversions.
-    u = unit(coerce_to_integer=True)
     # Get the config from the machine
-    node.namespace["qubits"] = qubits = get_qubits(
-        node
-    )  # Get active qubit objects and store them in the node namespace
+    node.namespace["qubits"] = qubits = get_qubits(node)  # Get active qubit objects and store in node namespace
     num_qubits = len(qubits)  # Count how many qubits are involved in this calibration
-
     config = node.machine.generate_config()  # Generate the QM configuration from the current machine state
 
+    # process node parameters for qua program
     n_avg = node.parameters.num_shots  # Number of averages (used in the QUA averaging loop)
-    total_zeros = 2 * node.parameters.zeros_before_after_pulse  # Total number of delay positions scanned (± range)
+    params = node.parameters
 
-    flux_waveform_list = {}  # Will store per-qubit flux pulse sample lists prior to baking
+    # ensure scan parameters are integers
+    start, stop, step = (round(val) for val in (params.delay_start_ns, params.delay_stop_ns, params.delay_step_ns))
+    if step <= 0 or start >= stop: raise ValueError("Use positive step and start < stop")
 
+    # we center x180 xy pulse and shift only z (ie flux) pulse
+    # ensure base xy delays are div4 w/min 16ns
+    delay_xy_first_ns = ((max(16, 16 - start) + 3) // 4) * 4
+    delay_xy_final_ns = ((max(16, stop) + 3) // 4) * 4 # equalize scanned duration (prevents silly errors)
+
+    # shift z delay scan positive (since we can't have a negative wait)
+    relative_time_z_ns = np.arange(start, stop, step).round().astype(int)
+    relative_time_z_ns += delay_xy_first_ns
+    number_of_segments = len(relative_time_z_ns)
+
+    # prepare baked flux pulses with fine delay for each qubit
+    delay_segments = dict()
     for qubit in qubits:
-        flux_waveform_list[qubit.xy.name] = [node.parameters.z_pulse_amplitude] * qubit.xy.operations["x180"].length
-
-    delay_segments = {}
-    # Baked flux pulse segments with 1ns resolution
-
-    for i, qubit in enumerate(qubits):
-        delay_segments[qubit.xy.name] = baked_flux_xy_segments(
-            config,
-            flux_waveform_list[qubit.xy.name],
-            qubit,
-            node.parameters.zeros_before_after_pulse,
-        )
-        print(f"Baked waveform for {qubit.xy.name}")
-
+        length = qubit.xy.operations["x180"].length
+        if length < 16 or length % 4:
+            raise ValueError("Expected x180 length >=16 ns and divisible by 4 ns")
+        waveform = [params.z_pulse_amplitude] * length
+        delay_segments[qubit.z.name] = baked_flux_xy_segments(config, waveform, qubit, zeros_left_side=4)
+    # save config post-baking
     node.namespace["config"] = config
-    relative_time = np.arange(
-        -node.parameters.zeros_before_after_pulse, node.parameters.zeros_before_after_pulse, 1
-    )  # x-axis for plotting - Must be in ns.
-    number_of_segments = 2 * node.parameters.zeros_before_after_pulse
-
-    n_avg = node.parameters.num_shots  # The number of averages
 
     # Register the sweep axes to be added to the dataset when fetching data
     node.namespace["sweep_axes"] = {
         "qubit": xr.DataArray(qubits.get_names()),
         "init_state": xr.DataArray(["e", "g"], attrs={"long_name": "initial qubit state", "units": "a.u."}),
         "relative_time": xr.DataArray(
-            relative_time, attrs={"long_name": "relative delay between pulses", "units": "ns"}
+            relative_time_z_ns - delay_xy_first_ns, attrs={"long_name": "additional t_Z - t_XY delay", "units": "ns"}
         ),
     }
 
+
     with program() as node.namespace["qua_program"]:
+        # declare qubit/base qua variables
         I, I_st, Q, Q_st, n, n_st = node.machine.declare_qua_variables()
         if node.parameters.use_state_discrimination:
             state = [declare(int) for _ in range(num_qubits)]
             state_st = [declare_stream() for _ in range(num_qubits)]
-        segment = declare(int)  # QUA variable for the flux pulse segment index
-        a = declare(fixed)  # QUA variable for the qubit drive amplitude pre-factor
-        npi = declare(int)  # QUA variable for the number of qubit pulses
-        count = declare(int)  # QUA variable for counting the qubit pulses
+        iter_delay_ns = declare(int)    # loop iterator to scan over xy-z delay
 
         # --- Batch over qubits (allows time-multiplexed execution respecting hardware constraints)
         for multiplexed_qubits in qubits.batch():
@@ -136,11 +133,11 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
 
                 # --- Initial state preparation loop: prepare |e> (via x180) and |g> (idle) for contrast
                 for init_state in ["e", "g"]:
-                    # --- Relative delay scan loop (index over baked XY+Z aligned segments)
-                    with for_(segment, 0, segment < number_of_segments, segment + 1):
+                    # --- Offset scan in ns
+                    with for_(*from_array(iter_delay_ns, relative_time_z_ns)):
 
-                        # 1. Reset qubits to ground state
                         for i, qubit in multiplexed_qubits.items():
+                            # 1. Reset qubits to ground state
                             qubit.reset(node.parameters.reset_type, node.parameters.simulate)
                             qubit.align()
 
@@ -148,18 +145,29 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             if init_state == "e":
                                 qubit.xy.play("x180")
                             elif init_state == "g":
-                                qubit.xy.wait(qubit.xy.operations["x180"].length)
-
+                                qubit.xy.wait(qubit.xy.operations["x180"].length >> 2)
+                            # add guard period to prevent flux pulse overlap with g/e prep
+                            # also adds positive slack for switch case
+                            qubit.xy.wait(240 >> 2)
                             qubit.align()
-                            # 3. Optional coarse pre-wait (accounts for leading padding before fine scan)
-                            qubit.wait(node.parameters.zeros_before_after_pulse // 4)
-                            # 4. Apply baked XY+Z segment with specific relative shift
-                            with switch_(segment):
-                                for j in range(0, number_of_segments):
-                                    with case_(j):
-                                        delay_segments[qubit.xy.name][j].run()
 
+                            # ensure gapless operation
+                            with strict_timing_():
+                                # qubit.xy sequence
+                                qubit.xy.wait(delay_xy_first_ns >> 2)
+                                qubit.xy.play("x180")
+                                qubit.xy.wait(delay_xy_final_ns >> 2)
+
+                                # qubit.z sequence
+                                qubit.z.wait(iter_delay_ns >> 2)  # apply coarse delay (clk/4ns)
+                                # select fine-delay waveform (ie w/1ns granularity)
+                                with switch_(iter_delay_ns & 3):
+                                    for iter_fine_delay in range(4):
+                                        with case_(iter_fine_delay):
+                                            # use baked fine-delay waveforms
+                                            delay_segments[qubit.z.name][iter_fine_delay].run()
                             qubit.align()
+
                             # 5. Measurement (state discrimination or I/Q acquisition)
                             if node.parameters.use_state_discrimination:
                                 qubit.readout_state(state[i])
@@ -168,7 +176,6 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                                 qubit.resonator.measure("readout", qua_vars=(I[i], Q[i]))
                                 save(I[i], I_st[i])
                                 save(Q[i], Q_st[i])
-
             align()  # Final alignment after batch completes
 
         with stream_processing():
@@ -222,7 +229,7 @@ def execute_qua_program(node: QualibrationNode[Parameters, Quam]):
 
 
 # %% {Load_data}
-@node.run_action(skip_if=node.parameters.load_data_id is None)
+@node.run_action(skip_if=node.parameters.load_data_id is None, action_type=ActionType.ANALYSIS)
 def load_data(node: QualibrationNode[Parameters, Quam]):
     """Load a previously acquired dataset."""
     load_data_id = node.parameters.load_data_id
@@ -234,7 +241,7 @@ def load_data(node: QualibrationNode[Parameters, Quam]):
 
 
 # %% {Analyse_data}
-@node.run_action(skip_if=node.parameters.simulate)
+@node.run_action(skip_if=node.parameters.simulate, action_type=ActionType.ANALYSIS)
 def analyse_data(node: QualibrationNode[Parameters, Quam]):
     """Analyse the raw data and store the fitted data in another xarray dataset "ds_fit" and the fitted results in the "fit_results" dictionary."""
     node.results["ds_raw"] = process_raw_dataset(node.results["ds_raw"], node)
@@ -250,32 +257,29 @@ def analyse_data(node: QualibrationNode[Parameters, Quam]):
 
 
 # %% {Plot_data}
-@node.run_action(skip_if=node.parameters.simulate)
+@node.run_action(skip_if=node.parameters.simulate, action_type=ActionType.ANALYSIS)
 def plot_data(node: QualibrationNode[Parameters, Quam]):
     """Plot the raw and fitted data in specific figures whose shape is given by qubit.grid_location."""
     fig_raw_fit = plot_raw_data_with_fit(node.results["ds_raw"], node.namespace["qubits"], node.results["ds_fit"])
     plt.show()
     # Store the generated figures
-    node.results["figures"] = {
-        "delay_scan": fig_raw_fit,
-    }
+    node.results["figures"] = {"delay_scan": fig_raw_fit}
 
 
 # %% {Update_state}
-@node.run_action(skip_if=node.parameters.simulate)
+@node.run_action(skip_if=node.parameters.simulate, action_type=ActionType.ANALYSIS)
 def update_state(node: QualibrationNode[Parameters, Quam]):
     """Update the relevant parameters if the qubit data analysis was successful."""
-
     with node.record_state_updates():
         for q in node.namespace["qubits"]:
             if node.outcomes[q.name] == "failed":
                 continue
             else:
                 # Update the qubit flux delay
-                q.z.opx_output.delay += int(node.results["fit_results"][q.name]["flux_delay"])
+                q.z.opx_output.delay += round(float(node.results["fit_results"][q.name]["flux_delay"]))
 
 
 # %% {Save_results}
-@node.run_action()
+@node.run_action(skip_if=node.parameters.simulate, action_type=ActionType.ANALYSIS)
 def save_results(node: QualibrationNode[Parameters, Quam]):
     node.save()
