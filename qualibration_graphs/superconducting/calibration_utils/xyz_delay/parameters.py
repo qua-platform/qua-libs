@@ -1,6 +1,6 @@
 """Parameter definitions for XY-Z delay calibration experiment."""
 
-from typing import List
+from typing import List, Annotated
 
 from qualang_tools.bakery import baking
 from qualibrate import NodeParameters
@@ -9,12 +9,15 @@ from qualibration_libs.parameters import CommonNodeParameters, QubitsExperimentN
 
 
 class NodeSpecificParameters(RunnableParameters):
-    num_shots: int = 50
-    """Number of averages to perform. Default is 50."""
-    zeros_before_after_pulse: int = 60
-    """Number of zeros before and after the flux pulse to see the rising time. Default is 60ns"""
-    z_pulse_amplitude: float = 0.1
-    """Amplitude of the Z pulse to detune the qubit in frequency. Default is 0.1V"""
+    num_shots: Annotated[int, "Number of averages to perform. Default: 50."] = 50
+    delay_start_ns: Annotated[int, "Start of Z-XY offset scan in ns (inclusive, flattens to int). Default: -150ns."] = (
+        -150
+    )
+    delay_stop_ns: Annotated[int, "Stop of Z-XY offset scan in ns (inclusive, flattens to int). Default: 150ns."] = 150
+    delay_step_ns: Annotated[
+        int, "Step size for Z-XY offset scan in ns (inclusive, flattens to int). Default: 5ns."
+    ] = 5
+    z_pulse_amplitude: Annotated[float, "Amplitude of Z pulse to detune qubit frequency. Default: 0.1V."] = 0.1
 
 
 class Parameters(
@@ -26,8 +29,8 @@ class Parameters(
     pass
 
 
-def baked_flux_xy_segments(config: dict, waveform: List[float], qb, zeros_each_side: int):
-    """Create baked XY+Z (flux) pulse segments for all relative shifts.
+def baked_flux_xy_segments(config: dict, waveform: List[float], qb, zeros_left_side: int):
+    """Bake Z-only segments with i leading zeros at index i.
 
     Parameters
     ----------
@@ -36,9 +39,9 @@ def baked_flux_xy_segments(config: dict, waveform: List[float], qb, zeros_each_s
     waveform : list[float]
         Flux (Z) pulse samples (without padding) matching x180 length.
     qb : AnyTransmon-like
-        Qubit object providing access to xy and z channels.
-    zeros_each_side : int
-        Number of zeros before and after (total scan range = 2 * zeros_each_side).
+        Qubit object providing access to the z channel.
+    zeros_left_side : int
+        Max number of zeroes before the flux pulse to pad with.
 
     Returns
     -------
@@ -46,21 +49,10 @@ def baked_flux_xy_segments(config: dict, waveform: List[float], qb, zeros_each_s
         List of baking objects, each representing one relative timing segment.
     """
     pulse_segments = []
-    total = 2 * zeros_each_side
-    i_key = f"{qb.xy.operations['x180'].name}.wf.I"
-    q_key = f"{qb.xy.operations['x180'].name}.wf.Q"
-    I_samples = config["waveforms"][i_key]["samples"]
-    Q_samples = config["waveforms"][q_key]["samples"]
-    for i in range(total):
-        with baking(config, padding_method="symmetric_l") as b:
-            wf = [0.0] * i + waveform + [0.0] * (total - i)
-            zeros = [0.0] * zeros_each_side
-            I_wf = zeros + I_samples + zeros
-            Q_wf = zeros + Q_samples + zeros
-            assert len(wf) == len(I_wf) == len(Q_wf), "Flux and XY padded waveforms must have identical length"
+    for i in range(zeros_left_side):
+        with baking(config, padding_method="right") as b:
+            wf = [0.0] * i + waveform
             b.add_op("flux_pulse", qb.z.name, wf)
-            b.add_op("x180", qb.xy.name, [I_wf, Q_wf])
             b.play("flux_pulse", qb.z.name)
-            b.play("x180", qb.xy.name)
         pulse_segments.append(b)
     return pulse_segments
