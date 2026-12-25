@@ -10,9 +10,13 @@ from qualibration_libs.parameters import CommonNodeParameters, QubitsExperimentN
 
 class NodeSpecificParameters(RunnableParameters):
     num_shots: Annotated[int, "Number of averages to perform. Default: 50."] = 50
-    delay_start_ns: Annotated[int, "Start of Z-XY offset scan in ns (inclusive, flattens to int). Default: -150ns."] = -150
+    delay_start_ns: Annotated[int, "Start of Z-XY offset scan in ns (inclusive, flattens to int). Default: -150ns."] = (
+        -150
+    )
     delay_stop_ns: Annotated[int, "Stop of Z-XY offset scan in ns (inclusive, flattens to int). Default: 150ns."] = 150
-    delay_step_ns: Annotated[int, "Step size for Z-XY offset scan in ns (inclusive, flattens to int). Default: 5ns."] = 5
+    delay_step_ns: Annotated[
+        int, "Step size for Z-XY offset scan in ns (inclusive, flattens to int). Default: 5ns."
+    ] = 5
     z_pulse_amplitude: Annotated[float, "Amplitude of Z pulse to detune qubit frequency. Default: 0.1V."] = 0.1
 
 

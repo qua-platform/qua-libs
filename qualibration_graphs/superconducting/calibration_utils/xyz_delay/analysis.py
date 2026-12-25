@@ -22,6 +22,7 @@ __all__ = [
 @dataclass
 class FitParameters:
     """Stores XY-Z delay fit parameters: success status and extracted flux delay."""
+
     success: bool
     flux_delay: float
     flux_delay_std: float
@@ -54,7 +55,8 @@ def process_raw_dataset(ds: xr.Dataset, node: QualibrationNode):
 
     data = "state" if hasattr(ds, "state") else "I"
     difference = ds[data].sel(init_state="e") - ds[data].sel(init_state="g")
-    if data == "I": difference -= difference.mean()
+    if data == "I":
+        difference -= difference.mean()
 
     ds["difference"] = difference
     return ds
@@ -88,8 +90,9 @@ def _extract_relevant_fit_parameters(fit: xr.Dataset, node: QualibrationNode):
     fit_results = {}
     for q in fit.qubit.data:
         fit_results[q] = FitParameters(
-            success=fit.success.sel(qubit=q).item(), flux_delay=fit.flux_delay.sel(qubit=q).item(),
-            flux_delay_std=fit.flux_delay_std.sel(qubit=q).item()
+            success=fit.success.sel(qubit=q).item(),
+            flux_delay=fit.flux_delay.sel(qubit=q).item(),
+            flux_delay_std=fit.flux_delay_std.sel(qubit=q).item(),
         )
     return fit_results
 
@@ -115,7 +118,7 @@ def fit_delay_trace(da, xy_duration: float):
         ### GUESS PARAMETERS ###
         # smooth data to mitigate transient behavior for param guessing
         y_smooth = median_filter(y, size=3)
-        offset = np.percentile(y_smooth, 10) # guess bottom 10% as signal floor
+        offset = np.percentile(y_smooth, 10)  # guess bottom 10% as signal floor
         idx_peak = y_smooth.argmax()
         amp = y_smooth[idx_peak] - offset
 
@@ -128,25 +131,25 @@ def fit_delay_trace(da, xy_duration: float):
         edges = np.flatnonzero(np.diff(y_smooth_center > 0))
         # get indices of edges closest to peak
         j = edges.searchsorted(idx_peak)
-        idx_edges = edges[j-1: j+1]
+        idx_edges = edges[j - 1 : j + 1]
         # improve x-value guesses for edges by linear interpolation
-        edge_left, edge_right = (x[idx_edges] - y_smooth_center[idx_edges] *
-                                 (x[idx_edges + 1] - x[idx_edges]) / (y_smooth_center[idx_edges + 1] - y_smooth_center[idx_edges]))
+        edge_left, edge_right = x[idx_edges] - y_smooth_center[idx_edges] * (x[idx_edges + 1] - x[idx_edges]) / (
+            y_smooth_center[idx_edges + 1] - y_smooth_center[idx_edges]
+        )
 
         # convert values into fit params
-        center_ns, fwhm_ns = (edge_left + edge_right)/2, edge_right - edge_left
+        center_ns, fwhm_ns = (edge_left + edge_right) / 2, edge_right - edge_left
         ramp_ns = min(0.4 * xy_duration, fwhm_ns)
         plateau_ns = fwhm_ns - ramp_ns
 
         ### FIT RESULTS ###
         p0 = (amp, offset, center_ns, ramp_ns, plateau_ns)
-        bounds = ((0, -np.inf, x[0], 0.1 * xy_duration, 0),
-                  (np.inf, np.inf, x[-1], 2 * xy_duration, 2 * xy_duration))
+        bounds = ((0, -np.inf, x[0], 0.1 * xy_duration, 0), (np.inf, np.inf, x[-1], 2 * xy_duration, 2 * xy_duration))
         popt, pcov = curve_fit(trapezoid_peak, x, y, p0=p0, bounds=bounds)
 
         amp, offset, flux_delay, ramp, plateau = popt
-        flux_delay_std = np.sqrt(pcov[2, 2]) # get stderr from covariance matrix
-        y_fit = trapezoid_peak(x, *popt) # get fitted y-vals for later plotting
+        flux_delay_std = np.sqrt(pcov[2, 2])  # get stderr from covariance matrix
+        y_fit = trapezoid_peak(x, *popt)  # get fitted y-vals for later plotting
 
         ### VERIFY RESULTS ###
         # ensure both edge transitions within margin ("half") from edge, otherwise pulse center is indeterminate
@@ -162,13 +165,18 @@ def fit_delay_trace(da, xy_duration: float):
             raise ValueError(f"Insufficient contrast: amplitude={amp:.3g}, residual std={noise_std:.3g}.")
 
         # return updated dataset
-        return da.assign(fit=("relative_time", y_fit), flux_delay=flux_delay,
-                         flux_delay_std=flux_delay_std, success=True)
+        return da.assign(
+            fit=("relative_time", y_fit), flux_delay=flux_delay, flux_delay_std=flux_delay_std, success=True
+        )
 
     except Exception as e:
         print(f"{da.qubit.data}: fit failed ({e}).")
-        return da.assign(fit=("relative_time", np.full_like(y, np.nan, dtype=float)),
-                         flux_delay=np.nan, flux_delay_std=np.nan, success=False)
+        return da.assign(
+            fit=("relative_time", np.full_like(y, np.nan, dtype=float)),
+            flux_delay=np.nan,
+            flux_delay_std=np.nan,
+            success=False,
+        )
 
 
 def fit_routine(da, node):

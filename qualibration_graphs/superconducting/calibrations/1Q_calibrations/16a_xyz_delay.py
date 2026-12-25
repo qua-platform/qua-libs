@@ -79,12 +79,13 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
 
     # ensure scan parameters are integers
     start, stop, step = (round(val) for val in (params.delay_start_ns, params.delay_stop_ns, params.delay_step_ns))
-    if step <= 0 or start >= stop: raise ValueError("Use positive step and start < stop")
+    if step <= 0 or start >= stop:
+        raise ValueError("Use positive step and start < stop")
 
     # we center x180 xy pulse and shift only z (ie flux) pulse
     # ensure base xy delays are div4 w/min 16ns
     delay_xy_first_ns = ((max(16, 16 - start) + 3) // 4) * 4
-    delay_xy_final_ns = ((max(16, stop) + 3) // 4) * 4 # equalize scanned duration (prevents silly errors)
+    delay_xy_final_ns = ((max(16, stop) + 3) // 4) * 4  # equalize scanned duration (prevents silly errors)
 
     # shift z delay scan positive (since we can't have a negative wait)
     relative_time_z_ns = np.arange(start, stop, step).round().astype(int)
@@ -111,14 +112,13 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
         ),
     }
 
-
     with program() as node.namespace["qua_program"]:
         # declare qubit/base qua variables
         I, I_st, Q, Q_st, n, n_st = node.machine.declare_qua_variables()
         if node.parameters.use_state_discrimination:
             state = [declare(int) for _ in range(num_qubits)]
             state_st = [declare_stream() for _ in range(num_qubits)]
-        iter_delay_ns = declare(int)    # loop iterator to scan over xy-z delay
+        iter_delay_ns = declare(int)  # loop iterator to scan over xy-z delay
 
         # --- Batch over qubits (allows time-multiplexed execution respecting hardware constraints)
         for multiplexed_qubits in qubits.batch():
