@@ -69,7 +69,7 @@ def _extract_relevant_fit_parameters(fit: xr.Dataset, node: QualibrationNode):
     # Populate the FitParameters class with fitted values
     fit_results = {
         q: FitParameters(
-            success=False,
+            success=False,  # note: success=False bc we don't fit at all
         )
         for q in fit.qubit.values
     }
