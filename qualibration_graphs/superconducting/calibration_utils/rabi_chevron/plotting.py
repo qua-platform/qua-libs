@@ -62,23 +62,27 @@ def plot_individual_data_with(ax: Axes, ds: xr.Dataset, qubit: dict[str, str], f
     -----
     - If the fit dataset is provided, the fitted curve is plotted along with the raw data.
     """
-
     if hasattr(ds, "I"):
-        data = "I"
+        data, rescale = "I", u.mV
     elif hasattr(ds, "state"):
-        data = "state"
+        data, rescale = "state", 1
     else:
         raise RuntimeError("The dataset must contain either 'I' or 'state' for the plotting function to work.")
 
     # Create a first x-axis for full_freq_GHz
-    (fit.assign_coords(full_freq_GHz=fit.full_freq / u.GHz)[data] / u.mV).plot(
-        ax=ax, y="pulse_duration", x="full_freq_GHz", add_colorbar=False
+    (fit.assign_coords(full_freq_GHz=fit.full_freq / u.GHz)[data] / rescale).plot(
+        ax=ax, y="pulse_duration", x="full_freq_GHz", add_colorbar=True
     )
     ax.set_xlabel("RF frequency [GHz]")
     ax.set_ylabel("Pulse duration [ns]")
+
     # Create a second x-axis for detuning_MHz
-    ax2 = ax.twiny()
-    (fit.assign_coords(detuning_MHz=fit.detuning / u.MHz)[data] / u.mV).plot(
-        ax=ax2, y="pulse_duration", x="detuning_MHz", add_colorbar=False
+    f0 = float((fit.full_freq - fit.detuning).mean()) / u.GHz
+    ax2 = ax.secondary_xaxis(
+        "top",
+        functions=(
+            lambda f: (f - f0) * 1e3,
+            lambda df: df / 1e3 + f0,
+        ),
     )
     ax2.set_xlabel("Detuning [MHz]")
