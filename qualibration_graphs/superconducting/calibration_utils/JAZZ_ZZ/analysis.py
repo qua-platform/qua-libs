@@ -429,7 +429,7 @@ def _guess_params_fft(time_us: np.ndarray, y: np.ndarray) -> tuple[float, float,
         A nonfinite trace also gives C = np.nan.
     """
     # precalculate relevant values
-    dt = time_us[1] - time_us[0]    # time step
+    dt = time_us[1] - time_us[0]  # time step
     max_fit_freq_mhz = MAX_FREQ_FRACTION / dt
     y_avg = np.mean(y)
     invalid_peak = (np.nan, np.nan, np.nan, y_avg, max_fit_freq_mhz)
