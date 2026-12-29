@@ -122,12 +122,12 @@ def plot_effective_coupling(ds_fit: xr.Dataset, qubit_pairs, log_y: bool = False
             )
 
         ax.set_title(_subplot_title(ds_fit, qp_name))
-        ax.set_xlabel("Coupler flux (V)")
+        ax.set_xlabel("Relative coupler flux bias (V)")
         ax.set_ylabel(r"Residual ZZ coupling $|\zeta|$ (MHz)")
         ax.grid(True, which="both" if log_y else "major")
         ax.legend(fontsize="small")
 
-    grid.fig.suptitle(f"{_FIG_TITLE_PREFIX} — residual ZZ coupling |ζ| vs coupler flux")
+    grid.fig.suptitle(f"{_FIG_TITLE_PREFIX} — residual ZZ coupling |ζ| vs relative coupler flux")
     grid.fig.tight_layout()
     return grid.fig
 
@@ -212,6 +212,7 @@ def plot_decay_rate_data(ds_fit: xr.Dataset, qubit_pairs, log_y: bool = False) -
                 label="Smoothed decay time",
             )
 
+        # Mark maximum decay time
         if not np.isnan(fit_result.max_decay_time.values):
             max_tau = fit_result.max_decay_time.values
             max_tau_amp = fit_result.max_decay_time_amplitude.values
@@ -223,6 +224,8 @@ def plot_decay_rate_data(ds_fit: xr.Dataset, qubit_pairs, log_y: bool = False) -
                     linewidth=2,
                     label=f"Max τ amplitude (τ={max_tau:.3f} µs)",
                 )
+
+                # Mark the maximum decay time point
                 ax.plot(
                     max_tau_amp,
                     max_tau,
@@ -231,6 +234,7 @@ def plot_decay_rate_data(ds_fit: xr.Dataset, qubit_pairs, log_y: bool = False) -
                     label="Maximum decay time",
                 )
 
+        # Also mark optimal amplitude for reference
         if not np.isnan(fit_result.optimal_amplitude.values):
             ax.axvline(
                 x=fit_result.optimal_amplitude.values,
@@ -242,12 +246,12 @@ def plot_decay_rate_data(ds_fit: xr.Dataset, qubit_pairs, log_y: bool = False) -
             )
 
         ax.set_title(_subplot_title(ds_fit, qp_name))
-        ax.set_xlabel("Coupler flux (V)")
+        ax.set_xlabel("Relative coupler flux bias (V)")
         ax.set_ylabel("Decay time constant τ (µs)")
         ax.grid(True, which="both" if log_y else "major")
         ax.legend(fontsize="small")
 
-    grid.fig.suptitle(f"{_FIG_TITLE_PREFIX} — decay vs coupler flux")
+    grid.fig.suptitle(f"{_FIG_TITLE_PREFIX} — decay vs relative coupler flux")
     grid.fig.tight_layout()
     return grid.fig
 
@@ -277,7 +281,7 @@ def plot_raw_data(ds: xr.Dataset, qubit_pairs) -> Figure:
     for ax, qubit in grid_iter(grid):
         qp_name = qubit["qubit"]
         ds[data_var].sel(qubit_pair=qp_name).squeeze().plot(ax=ax, x="amp", y="time")
-        ax.set_xlabel("Coupler flux (V)")
+        ax.set_xlabel("Relative coupler flux bias (V)")
         ax.set_ylabel("Time (ns)")
         ax.set_title(_subplot_title(ds, qp_name))
     grid.fig.suptitle(f"{_FIG_TITLE_PREFIX} — raw data")
@@ -312,7 +316,7 @@ def plot_fit_data(ds_fit: xr.Dataset, qubit_pairs) -> Figure | None:
     for ax, qubit in grid_iter(grid):
         qp_name = qubit["qubit"]
         ds_fit.fitted_state.sel(qubit_pair=qp_name).squeeze().plot(ax=ax, x="amp", y="time")
-        ax.set_xlabel("Coupler flux (V)")
+        ax.set_xlabel("Relative coupler flux bias (V)")
         ax.set_ylabel("Time (ns)")
         ax.set_title(_subplot_title(ds_fit, qp_name))
     grid.fig.suptitle(f"{_FIG_TITLE_PREFIX} — fit")
